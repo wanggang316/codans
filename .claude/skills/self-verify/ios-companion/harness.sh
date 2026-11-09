@@ -22,9 +22,9 @@
 #   live-terminal   the Mac prints a marker in the pane; the phone's terminal shows it
 #   live-input      the phone types `echo <marker>` + Return; the Mac pane has the output
 #   modifier-keys   `sleep 30` in the pane; the phone taps ctrl then c; the shell answers
-#   size-follows    the phone types: the pane takes the phone's size and the Mac
-#                   shows its notice, whose Use Mac Size takes the size back; the
-#                   phone types again, then the Mac types: it takes it back; the
+#   size-follows    the phone opens the pane: it takes the phone's size and the Mac
+#                   shows its in-use notice, whose Take Over takes the size back; the
+#                   phone's notice takes it over again, then the Mac types: it takes it back; the
 #                   phone types once more and leaves: the lead and the size go
 #                   back to the Mac (sizes read by a zmx observer)
 #   tab-ops         New Tab, Split Right, Close Pane (confirmed) from the phone;
@@ -451,10 +451,8 @@ if want live-terminal; then
 fi
 
 if want continuity; then
-  # The Mac leads (nobody typed on the phone), so the phone mirrors the
-  # Mac's grid and keeps to its bottom rows. A small Mac window keeps that
-  # grid shorter than the phone's screen, so the screenshots show the
-  # prompt instead of the empty rows under it.
+  # The phone takes the pane as it opens it, so the pane is at the phone's
+  # size through the rotations; the Mac window only needs to be visible.
   resize_mac 900 480
   start_ui_test continuity testKeepsItsPlaceAcrossLayoutChanges PAIRED=1 MARKER="place-$$" WIDE="$WIDE"
   if await_phone attached; then
@@ -510,14 +508,14 @@ if want size-follows; then
     (( ${phone#* } < ${mac#* } )) || follows="typing on the phone did not fit the pane to it: $mac -> $phone"
     # The Mac says so over the pane, and its button takes the size back.
     if [[ -z "$follows" ]]; then
-      if "$AX" wait "$MAC_PID" remote-sizing-notice 10 >/dev/null; then
+      if "$AX" wait "$MAC_PID" remote-in-use-notice 10 >/dev/null; then
         window=$("$AX" window-id "$MAC_PID" "Remote Access")
         [[ "$window" =~ ^[0-9]+$ ]] && screencapture -x -o -l "$window" "$SCRATCH/shots/mac-sized-for-phone.png"
-        "$AX" press "$MAC_PID" "Use Mac Size" >/dev/null
+        "$AX" press "$MAC_PID" "Take Over" >/dev/null
         for _ in $(seq 1 20); do [[ "$(observed_size)" == "$mac" ]] && break; sleep 0.5; done
         back=$(observed_size)
-        [[ "$back" == "$mac" ]] || follows="Use Mac Size did not take it back: $back"
-        [[ -n "$follows" ]] || "$AX" gone "$MAC_PID" remote-sizing-notice 10 >/dev/null ||
+        [[ "$back" == "$mac" ]] || follows="Take Over did not take it back: $back"
+        [[ -n "$follows" ]] || "$AX" gone "$MAC_PID" remote-in-use-notice 10 >/dev/null ||
           follows="the notice stayed after the Mac took the size back"
       else
         follows="the Mac showed no notice while the phone had the pane"

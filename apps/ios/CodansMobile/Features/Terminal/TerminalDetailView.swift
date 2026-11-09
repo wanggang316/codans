@@ -99,7 +99,8 @@ struct TerminalDetailView: View {
             keyboard: keyboard,
             onShortcut: { handle($0, location: location, focused: focused) },
             onCloseRequested: { closeConfirmation = .pane },
-            connectionStatus: store.connection.health.title
+            connectionStatus: store.connection.health.title,
+            macName: store.connection.health.macName
           )
           .id(location.pane.id)
         }
@@ -222,7 +223,8 @@ struct TerminalDetailView: View {
               selectedPaneID = paneID
               closeConfirmation = .pane
             },
-            connectionStatus: store.connection.health.title
+            connectionStatus: store.connection.health.title,
+            macName: store.connection.health.macName
           )
         } else {
           PanePlaceholder(title: pane.map(Self.title) ?? "Pane")
@@ -382,7 +384,7 @@ private struct TabTitleMenu: View {
           switch sizing {
           case .mac:
             Button(
-              "Fit to This \(UIDevice.current.localizedModel)", systemImage: "arrow.down.right.and.arrow.up.left",
+              "Take Over on This \(UIDevice.current.localizedModel)", systemImage: "arrow.down.right.and.arrow.up.left",
               action: fitToDevice)
           case .fitted:
             Button("Give Size Back to Mac", systemImage: "macwindow", action: giveSizeBack)

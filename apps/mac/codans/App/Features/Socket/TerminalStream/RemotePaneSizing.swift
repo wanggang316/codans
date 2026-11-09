@@ -7,8 +7,8 @@ import Observation
 /// While a device leads a pane (D61), the pane's PTY takes the device's
 /// grid and the Mac's surface draws that smaller grid in its top-left
 /// corner over stale cells. `TerminalStreamRegistry` records each such
-/// pane here so the pane can cover the unused cells and offer the size
-/// back.
+/// pane here so the pane can show that it is in use on the device and
+/// offer to take it over.
 @MainActor
 @Observable
 final class RemotePaneSizing {

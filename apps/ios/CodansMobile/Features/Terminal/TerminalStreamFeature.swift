@@ -18,11 +18,13 @@ import Foundation
 ///
 /// Seat: from a Mac that supports it (protocol minor 4) an interactive
 /// device attaches with its own grid, so the Mac opens a terminal seat for
-/// it at the pane's session. The pane takes the device's size while the
-/// device leads — once it types, or at once when nobody is at the Mac —
-/// and the Mac takes it back when someone types there. Keys then go
-/// through the seat as bytes this device encodes from its own emulator's
-/// modes, which also works for a pane not open on the Mac.
+/// it at the pane's session and the pane takes this device's size at once:
+/// the device someone opened the pane on is the one in use. The Mac takes
+/// the pane back when someone types or takes over there; the pane then
+/// shows the Mac's grid under an in-use notice until this device takes
+/// over again, by its button or by typing. Keys go through the seat as
+/// bytes this device encodes from its own emulator's modes, which also
+/// works for a pane not open on the Mac.
 @Reducer
 struct TerminalStreamFeature {
   @ObservableState
@@ -52,6 +54,9 @@ struct TerminalStreamFeature {
     /// The Mac could not give this pane a seat; keys go through the Mac's
     /// surface as before.
     var isSeatUnavailable = false
+    /// A take-over was asked for and the pane has not taken this device's
+    /// size yet.
+    var isTakingOver = false
 
     var outbox: [IPC.TerminalInputEvent] = []
     var isFlushScheduled = false
@@ -103,6 +108,14 @@ struct TerminalStreamFeature {
     var isFittedToDevice: Bool {
       guard let seat, let grid else { return false }
       return typesThroughSeat && grid == seat
+    }
+
+    /// The Mac has the pane at its size although this device has a seat:
+    /// someone typed or took over there. The pane shows the Mac's grid
+    /// under the in-use notice until this device takes over again.
+    var isInUseOnMac: Bool {
+      guard typesThroughSeat, isAttachedWithSeat, phase == .live, let seat, let grid else { return false }
+      return grid != seat
     }
 
     /// Keys go out only over a live connection to a pane still running.
@@ -182,6 +195,8 @@ struct TerminalStreamFeature {
     /// Take the pane's size now, or give it back to the Mac.
     case fitToDeviceTapped
     case giveSizeBackTapped
+    /// The pane kept the Mac's size after a take-over.
+    case takeOverExpired
     /// The app left the screen; nobody is using this device's size.
     case movedToBackground
     case seatCallFailed(RemoteFailure)
@@ -219,6 +234,7 @@ struct TerminalStreamFeature {
     case toast(UUID)
     case seatWait(UUID)
     case seatSize(UUID)
+    case takeOver(UUID)
   }
 
   /// How long typed keys wait to share one `terminal.sendEvents` call.
@@ -232,6 +248,9 @@ struct TerminalStreamFeature {
   nonisolated static let seatWait: Duration = .milliseconds(500)
   /// A grid change (rotation, keyboard) settles before the pane resizes.
   nonisolated static let seatSizeSettle: Duration = .milliseconds(250)
+  /// How long a take-over waits for the pane to take this device's size
+  /// before the notice says the Mac kept it.
+  nonisolated static let takeOverTimeout: Duration = .seconds(3)
 
   nonisolated static func retryDelay(afterFailures failures: Int) -> Duration {
     .milliseconds(500) * (1 << min(max(failures - 1, 0), 4))
@@ -299,11 +318,31 @@ struct TerminalStreamFeature {
         let claim = action == .fitToDeviceTapped
         let claimSize = remoteClient.claimSize
         let paneID = state.paneID
-        return .run { _ in
+        let call: Effect<Action> = .run { _ in
           try await claimSize(paneID, claim)
         } catch: { error, send in
           await send(.seatCallFailed(RemoteFailure(error)))
         }
+        guard claim else {
+          state.isTakingOver = false
+          return .merge(.cancel(id: CancelID.takeOver(state.instance)), call)
+        }
+        // The notice shows progress until the pane's grid is this
+        // device's; an old daemon ignores the claim, so the wait is bounded.
+        state.isTakingOver = true
+        return .merge(
+          call,
+          .run { [clock] send in
+            try await clock.sleep(for: Self.takeOverTimeout)
+            await send(.takeOverExpired)
+          }
+          .cancellable(id: CancelID.takeOver(state.instance), cancelInFlight: true)
+        )
+
+      case .takeOverExpired:
+        guard state.isTakingOver else { return .none }
+        state.isTakingOver = false
+        return showToast("Your Mac kept the pane. Typing here takes it over too.", &state)
 
       case .movedToBackground:
         // Hand the pane back at once rather than when the connection
@@ -313,7 +352,8 @@ struct TerminalStreamFeature {
 
       case .seatCallFailed(let failure):
         if failure.kind == .unsupported { state.isSeatUnavailable = true }
-        return .none
+        state.isTakingOver = false
+        return .cancel(id: CancelID.takeOver(state.instance))
 
       case .seatInputFailed(let batch, let failure):
         state.isSending = false
@@ -339,6 +379,7 @@ struct TerminalStreamFeature {
         state.isFlushScheduled = false
         state.isSending = false
         state.modifiers.clear()
+        state.isTakingOver = false
         if let pending = state.composePending, state.composeDraft.isEmpty { state.composeDraft = pending }
         state.composePending = nil
         if state.phase == .live || state.phase == .connecting, state.grid != nil { state.phase = .reconnecting }
@@ -346,7 +387,8 @@ struct TerminalStreamFeature {
           .cancel(id: CancelID.stream(state.instance)),
           .cancel(id: CancelID.retry(state.instance)),
           .cancel(id: CancelID.flush(state.instance)),
-          .cancel(id: CancelID.send(state.instance))
+          .cancel(id: CancelID.send(state.instance)),
+          .cancel(id: CancelID.takeOver(state.instance))
         )
 
       case .permissionChanged(let permission):
@@ -555,9 +597,10 @@ struct TerminalStreamFeature {
     let seat = state.typesThroughSeat ? state.seat.map { IPC.TerminalGridSize(cols: $0.cols, rows: $0.rows) } : nil
     state.isAttachedWithSeat = seat != nil
     return .run { send in
-      // `.auto`: the pane takes this device's size at once only when nobody
-      // is at the Mac; otherwise once this device types.
-      let frames = try await attachStream(paneID, seat, seat == nil ? nil : .auto)
+      // `.now`: opening the pane here is using it here, so it takes this
+      // device's size at once. The Mac shows an in-use notice meanwhile
+      // and takes the pane back when someone types or takes over there.
+      let frames = try await attachStream(paneID, seat, seat == nil ? nil : .now)
       for try await frame in frames {
         await send(.frameReceived(frame))
       }
@@ -577,6 +620,7 @@ struct TerminalStreamFeature {
       state.attachFailures = 0
       if case .exited = state.phase {} else { state.phase = .live }
       state.screen.reset(cols: cols, rows: rows)
+      return takeOverSettled(&state)
     case .output(let data):
       guard frame.epoch == state.epoch else { return .none }
       state.screen.feed(data)
@@ -584,6 +628,7 @@ struct TerminalStreamFeature {
       guard frame.epoch == state.epoch else { return .none }
       state.grid = Grid(cols: cols, rows: rows)
       state.screen.resize(cols: cols, rows: rows)
+      return takeOverSettled(&state)
     case .exited(let reason, _):
       state.phase = .exited(reason: reason)
       state.outbox.removeAll()
@@ -593,6 +638,13 @@ struct TerminalStreamFeature {
       break
     }
     return .none
+  }
+
+  /// A take-over is done once the pane's grid is this device's.
+  private func takeOverSettled(_ state: inout State) -> Effect<Action> {
+    guard state.isTakingOver, state.isFittedToDevice else { return .none }
+    state.isTakingOver = false
+    return .cancel(id: CancelID.takeOver(state.instance))
   }
 
   // MARK: - Input

@@ -361,7 +361,7 @@ struct TerminalStreamFeatureTests {
   }
 
   @Test
-  func attachingWaitsForTheScreenGridAndOpensASeatThatClaimsAuto() async {
+  func attachingWaitsForTheScreenGridAndOpensASeatThatClaimsNow() async {
     let screen = TerminalScreenModel(isRecording: true)
     let clock = TestClock()
     let opened = LockIsolated<[(IPC.TerminalGridSize?, IPC.TerminalSizeClaim?)]>([])
@@ -385,7 +385,7 @@ struct TerminalStreamFeatureTests {
     for _ in 0..<100 where opened.value.isEmpty { await Task.yield() }
     #expect(opened.value.count == 1)
     #expect(opened.value.first?.0 == IPC.TerminalGridSize(cols: 58, rows: 36))
-    #expect(opened.value.first?.1 == .auto)
+    #expect(opened.value.first?.1 == .now)
     await store.skipInFlightEffects()
   }
 
@@ -547,6 +547,90 @@ struct TerminalStreamFeatureTests {
     await store.receive(\.giveSizeBackTapped)
     for _ in 0..<100 where calls.value.isEmpty { await Task.yield() }
     #expect(calls.value == ["release"])
+  }
+
+  @Test
+  func thePaneAtTheMacsSizeIsInUseThereUntilATakeOverFitsIt() async {
+    let screen = TerminalScreenModel(isRecording: true)
+    let clock = TestClock()
+    let calls = LockIsolated<[Bool]>([])
+    var state = seatState(screen: screen)
+    state.phase = .live
+    state.isAttached = true
+    state.isAttachedWithSeat = true
+    state.seat = .init(cols: 58, rows: 36)
+    state.grid = .init(cols: 135, rows: 53)
+    state.epoch = 1
+    let store = TestStore(initialState: state) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.remoteClient.claimSize = { _, claim in calls.withValue { $0.append(claim) } }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    #expect(store.state.isInUseOnMac)
+
+    await store.send(.fitToDeviceTapped) { $0.isTakingOver = true }
+    for _ in 0..<100 where calls.value.isEmpty { await Task.yield() }
+    #expect(calls.value == [true])
+    // The Mac's grid still: the take-over is in progress, not done.
+    await store.send(.frameReceived(frame(1, epoch: 1, .output(Data("x".utf8)))))
+    #expect(store.state.isTakingOver)
+    await store.send(.frameReceived(frame(2, epoch: 1, .resized(cols: 58, rows: 36)))) {
+      $0.grid = .init(cols: 58, rows: 36)
+      $0.isTakingOver = false
+    }
+    // The fit cancelled the take-over's timer: nothing is left in flight.
+    #expect(!store.state.isInUseOnMac)
+    #expect(store.state.isFittedToDevice)
+  }
+
+  @Test
+  func aTakeOverTheDaemonIgnoresTimesOutIntoAToast() async {
+    let screen = TerminalScreenModel(isRecording: true)
+    let clock = TestClock()
+    var state = seatState(screen: screen)
+    state.phase = .live
+    state.isAttached = true
+    state.isAttachedWithSeat = true
+    state.seat = .init(cols: 58, rows: 36)
+    state.grid = .init(cols: 135, rows: 53)
+    let store = TestStore(initialState: state) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.remoteClient.claimSize = { _, _ in }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.fitToDeviceTapped) { $0.isTakingOver = true }
+    await clock.advance(by: TerminalStreamFeature.takeOverTimeout)
+    await store.receive(\.takeOverExpired) {
+      $0.isTakingOver = false
+      $0.toast = "Your Mac kept the pane. Typing here takes it over too."
+    }
+    #expect(store.state.isInUseOnMac)
+    await store.skipInFlightEffects()
+  }
+
+  @Test
+  func aReadOnlyOrSeatlessStreamIsNeverInUseOnTheMac() {
+    let screen = TerminalScreenModel(isRecording: true)
+    var state = makeState(screen: screen, permission: .readOnly)
+    state.phase = .live
+    state.isAttached = true
+    state.grid = .init(cols: 135, rows: 53)
+    state.seat = .init(cols: 58, rows: 36)
+    #expect(!state.isInUseOnMac)
+    var mirror = seatState(screen: screen)
+    mirror.phase = .live
+    mirror.isAttached = true
+    mirror.grid = .init(cols: 135, rows: 53)
+    mirror.seat = .init(cols: 58, rows: 36)
+    // Attached before the grid was known: a mirror, until it reopens with a seat.
+    #expect(!mirror.isInUseOnMac)
+    mirror.isAttachedWithSeat = true
+    #expect(mirror.isInUseOnMac)
   }
 }
 

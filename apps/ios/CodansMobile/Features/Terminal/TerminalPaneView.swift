@@ -44,10 +44,15 @@ struct TerminalPaneView: View {
   /// What the connection to the Mac is doing, shown instead of "Connecting
   /// to the terminal" while the session itself is not live yet.
   var connectionStatus: String?
+  /// The Mac's name, for the in-use notice.
+  var macName: String?
 
   private var hasKeyboard: Bool { keyboard != nil && store.isInteractive }
 
   @State private var isApproximateHintShown = false
+  /// `isInUseOnMac` after it has held for a moment: a fresh stream shows
+  /// the Mac's grid for an instant before the daemon applies the claim.
+  @State private var showsInUseOnMac = false
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
@@ -72,6 +77,7 @@ struct TerminalPaneView: View {
       store.send(.task)
     }
     .task(id: store.fidelity == .approximate && store.phase == .live) { await hideApproximateHintLater() }
+    .task(id: store.isInUseOnMac) { await settleInUseOnMac() }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { store.send(.movedToBackground) }
     }
@@ -115,8 +121,28 @@ struct TerminalPaneView: View {
             .accessibilityIdentifier("terminal-reconnecting")
         }
       }
+      if showsInUseOnMac, !store.isStale {
+        TerminalInUseOnMacOverlay(
+          macName: macName, grid: store.grid, isTakingOver: store.isTakingOver,
+          takeOver: { store.send(.fitToDeviceTapped) }
+        )
+        .transition(.opacity)
+      }
     }
     .clipped()
+    .themeAnimation(showsInUseOnMac)
+  }
+
+  /// The notice waits out the moment between a stream's first `reset` at
+  /// the Mac's grid and the daemon applying this device's claim.
+  private func settleInUseOnMac() async {
+    guard store.isInUseOnMac else {
+      showsInUseOnMac = false
+      return
+    }
+    try? await Task.sleep(for: .milliseconds(600))
+    guard !Task.isCancelled else { return }
+    showsInUseOnMac = true
   }
 
   @ViewBuilder

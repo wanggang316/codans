@@ -112,10 +112,11 @@ final class RemoteEndToEndUITests: XCTestCase {
     shot("modifier-sent")
   }
 
-  /// The pane's size follows the device in use: typing here lays it out
-  /// for this screen, typing on the Mac takes it back, and leaving hands it
-  /// back. The harness reads the PTY size through a zmx observer, which
-  /// never types.
+  /// The pane's size follows the device in use: opening it here lays it
+  /// out for this screen, the Mac's notice takes it back and the phone's
+  /// notice takes it over again, typing on either side does the same, and
+  /// leaving hands it back. The harness reads the PTY size through a zmx
+  /// observer, which never types.
   @MainActor
   func testSizeFollowsTheDeviceInUse() throws {
     let app = XCUIApplication()
@@ -123,9 +124,16 @@ final class RemoteEndToEndUITests: XCTestCase {
     type("true\n", in: app)
     handOff("typed")  // the harness checks the phone's size, then takes it back from the Mac's notice
     handOff("mac-typed")  // the harness checked the Mac's size again
-    type("true\n", in: app)
+    // The Mac has the pane: the phone says so and takes it over by its button.
+    let inUse = app.descendants(matching: .any)["terminal-in-use-on-mac"].firstMatch
+    XCTAssertTrue(inUse.waitForExistence(timeout: 10), "the phone showed no in-use notice after the Mac took the pane")
+    shot("in-use-on-mac")
+    app.buttons["terminal-take-over"].firstMatch.tap()
+    expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: inUse)
+    waitForExpectations(timeout: 10)
     shot("size-follows")
     handOff("typed-again")  // the harness checks the phone's size, then types on the Mac
+    XCTAssertTrue(inUse.waitForExistence(timeout: 10), "the phone showed no in-use notice after the Mac typed")
     type("true\n", in: app)
     handOff("typed-last")
   }
