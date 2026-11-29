@@ -51,6 +51,12 @@ struct CommandPaletteView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .onAppear { queryFocused = true }
+    // The `onAppear` request can be dropped: ⌘P pressed in a terminal leaves
+    // that surface as first responder, and the overlay's field is not yet
+    // focusable on the first tick. `queryFocused` then stays `true` with no
+    // real focus, so the `onChange` guard below never fires and typing goes
+    // to the pane. Check the window itself until the field editor holds it.
+    .task { await claimQueryFieldFocus() }
     // The palette owns the keyboard while it is open. A terminal surface can
     // still claim first responder behind the overlay (focus restore after a
     // layout rebuild, `codans pane focus`); without this, the user's typing
@@ -58,6 +64,33 @@ struct CommandPaletteView: View {
     .onChange(of: queryFocused) { _, focused in
       guard !focused else { return }
       FocusTrace.record("command palette lost focus", responder: NSApp.keyWindow?.firstResponder)
+      queryFocused = true
+    }
+  }
+
+  /// Moves keyboard focus into the query field when the window's first
+  /// responder is anything but a text editor. Retries over ~0.4s because the
+  /// field joins the window a tick or two after the overlay is inserted.
+  private func claimQueryFieldFocus() async {
+    for delayMs in [0, 16, 50, 100, 200] {
+      if delayMs > 0 {
+        try? await Task.sleep(for: .milliseconds(delayMs))
+      }
+      guard !Task.isCancelled, let window = NSApp.keyWindow else { return }
+      let responder = window.firstResponder
+      // The field editor (an `NSTextView`) is the first responder while the
+      // query field is focused.
+      if responder is NSText { return }
+      FocusTrace.record("command palette query field has no focus", responder: responder)
+      // A terminal surface keeps first responder over a SwiftUI focus
+      // request; drop it first so the field can take the focus.
+      if responder is GhosttySurfaceView {
+        window.makeFirstResponder(nil)
+      }
+      // Re-arm the binding: setting `true` while it already reads `true`
+      // is a no-op for SwiftUI.
+      queryFocused = false
+      await Task.yield()
       queryFocused = true
     }
   }
