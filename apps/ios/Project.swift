@@ -13,6 +13,9 @@ let infoPlist: [String: Plist.Value] = [
   "CFBundleDisplayName": "Codans",
   "CFBundleShortVersionString": "$(MARKETING_VERSION)",
   "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+  // The gateway link uses only the system's TLS, which is exempt from
+  // export documentation; without this each upload waits for an answer.
+  "ITSAppUsesNonExemptEncryption": false,
   "UILaunchScreen": [:],
   "UIApplicationSceneManifest": [
     "UIApplicationSupportsMultipleScenes": true
