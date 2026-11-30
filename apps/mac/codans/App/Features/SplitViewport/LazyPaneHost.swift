@@ -26,7 +26,14 @@ struct LazyPaneHost: View {
   /// False until `loadingChromeDelay` has elapsed on the current
   /// `loadingPlaceholder` — see there for why the chrome waits.
   @State private var showsLoadingChrome = false
+  /// Opacity of the live surface. Drops to 0 when this host shows the
+  /// loading placeholder, so a surface that had to be created or re-attached
+  /// fades in instead of cutting in. A warm pane is seeded `.ready` and never
+  /// shows the placeholder, so it still appears in the first frame.
+  @State private var surfaceOpacity: Double = 1
   @Environment(\.colorScheme) private var colorScheme
+
+  private static let fadeInAnimation: Animation = .easeOut(duration: 0.18)
 
   /// How long a spawn runs before the placeholder admits to being one.
   /// A warm pane reaches `.ready` in ~350ms, well inside this, so the
@@ -84,6 +91,11 @@ struct LazyPaneHost: View {
             .easeInOut(duration: 0.2),
             value: surface.info.progressState,
           )
+          .opacity(surfaceOpacity)
+          .onAppear {
+            guard surfaceOpacity < 1 else { return }
+            withAnimation(Self.fadeInAnimation) { surfaceOpacity = 1 }
+          }
       } else {
         // Should not happen — `phase == .ready` is set by the reducer
         // only together with a non-nil `surface`. Render the loading
@@ -122,6 +134,7 @@ struct LazyPaneHost: View {
     .opacity(showsLoadingChrome ? 1 : 0)
     .animation(.easeIn(duration: 0.2), value: showsLoadingChrome)
     .modifier(terminalBackdrop)
+    .onAppear { surfaceOpacity = 0 }
     .task {
       try? await Task.sleep(for: Self.loadingChromeDelay)
       guard !Task.isCancelled else { return }

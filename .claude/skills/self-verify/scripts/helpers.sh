@@ -7,30 +7,80 @@
 # sockets), and RPC socket. Gump's release and dev apps are never addressed
 # by name, by default socket, or by default directory.
 
-SELF_VERIFY_DIR="${SELF_VERIFY_DIR:-${TMPDIR%/}/codans-self-verify-$(id -u)}"
+# The process that outlives every shell of this session: the nearest
+# ancestor that is not a shell or a command wrapper. For an agent it is the
+# agent process (each Bash call of Claude Code or Codex is a child shell of
+# it); for a person it is the terminal's login process. Prints
+# "<pid> <start time>" so a reused PID is not the same session. Prints
+# nothing when only launchd is left (a reparented daemon).
+sv_session_anchor() {
+  local pid=$$ name
+  while [ "${pid:-1}" -gt 1 ]; do
+    name="$(ps -o comm= -p "$pid" 2>/dev/null)"
+    name="${name##*/}"
+    case "${name#-}" in
+      "") return 0 ;;
+      sh | bash | zsh | dash | ksh | fish | env | nohup | timeout | gtimeout | sandbox-exec | xargs | make | gmake)
+        pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+        ;;
+      *)
+        printf '%s %s\n' "$pid" "$(ps -o lstart= -p "$pid" | tr -s ' ')"
+        return 0
+        ;;
+    esac
+  done
+}
+
+# The session id that scopes the default paths: SELF_VERIFY_SESSION, else
+# the Claude Code session, else the session's anchor process. Terminal and
+# pane ids (TERM_SESSION_ID, CODANS_PANE_ID) are not used: every agent that
+# an engine starts from one pane inherits them.
+sv_session_id() {
+  local id="${SELF_VERIFY_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
+  [ -n "$id" ] || id="anchor $(sv_session_anchor)"
+  printf '%s\n' "$id"
+}
+
+# Short token for <worktree root> and <session id>. Pure: no environment.
+sv_session_token() {
+  printf '%s\n%s\n' "$1" "$2" | shasum -a 256 | cut -c1-8
+}
+
+# Parallel sessions on one machine must not share an instance: a shared
+# socket refuses the second launch, and a shared dir lets one session's
+# sv_cleanup delete the other's config and pid file. So the defaults are
+# scoped to the worktree and the session.
+sv_token="$(sv_session_token "$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)" "$(sv_session_id)")"
+SELF_VERIFY_DIR="${SELF_VERIFY_DIR:-${TMPDIR%/}/codans-self-verify-$(id -u)-$sv_token}"
 # AF_UNIX paths are capped at 104 bytes. The RPC socket and the cache dir
 # (which holds one zmx socket per pane, named by a 36-char pane UUID) stay
 # short and outside SELF_VERIFY_DIR.
-SELF_VERIFY_SOCKET="${SELF_VERIFY_SOCKET:-/tmp/cdv-sv-$(id -u).sock}"
-SELF_VERIFY_CACHE="${SELF_VERIFY_CACHE:-/tmp/cdv-sv-cache-$(id -u)}"
+SELF_VERIFY_SOCKET="${SELF_VERIFY_SOCKET:-/tmp/cdv-sv-$(id -u)-$sv_token.sock}"
+SELF_VERIFY_CACHE="${SELF_VERIFY_CACHE:-/tmp/cdv-sv-cache-$(id -u)-$sv_token}"
+unset sv_token
 SELF_VERIFY_DEFAULTS_DOMAIN="${SELF_VERIFY_DEFAULTS_DOMAIN:-com.gumpw.codans}"
 
 sv_conf_dir() { printf '%s\n' "$SELF_VERIFY_DIR/conf"; }
 sv_pid_file() { printf '%s\n' "$SELF_VERIFY_DIR/app.pid"; }
 
 # Resolve the Debug Codans.app built from this worktree. Cache the answer:
-# `xcodebuild -showBuildSettings` takes several seconds.
+# `xcodebuild -showBuildSettings` takes several seconds. An explicit
+# SELF_VERIFY_DIR can be shared by worktrees, so the cache holds the worktree
+# root on line 1 and the app on line 2, and only that worktree reuses it.
 sv_app() {
   if [ -n "${SELF_VERIFY_APP:-}" ]; then
     printf '%s\n' "$SELF_VERIFY_APP"
     return
   fi
   local cache="$SELF_VERIFY_DIR/app-path" root app
-  if [ -s "$cache" ] && [ -d "$(cat "$cache")" ]; then
-    cat "$cache"
-    return
-  fi
   root="$(git rev-parse --show-toplevel)" || return 1
+  if [ -s "$cache" ] && [ "$(sed -n 1p "$cache")" = "$root" ]; then
+    app="$(sed -n 2p "$cache")"
+    if [ -n "$app" ] && [ -d "$app" ]; then
+      printf '%s\n' "$app"
+      return
+    fi
+  fi
   app="$(cd "$root/apps/mac" && xcodebuild -workspace codans.xcworkspace -scheme Codans \
     -configuration Debug -showBuildSettings 2>/dev/null |
     awk '$1=="BUILT_PRODUCTS_DIR"{d=$3} $1=="FULL_PRODUCT_NAME"{p=$3} END{print d "/" p}')"
@@ -39,7 +89,7 @@ sv_app() {
     return 1
   }
   mkdir -p "$SELF_VERIFY_DIR"
-  printf '%s\n' "$app" >"$cache"
+  printf '%s\n%s\n' "$root" "$app" >"$cache"
   printf '%s\n' "$app"
 }
 
@@ -192,7 +242,8 @@ sv_launch() {
   fi
   if [ -S "$SELF_VERIFY_SOCKET" ]; then
     if lsof -t "$SELF_VERIFY_SOCKET" >/dev/null 2>&1; then
-      printf 'self-verify: %s is held by another process\n' "$SELF_VERIFY_SOCKET" >&2
+      printf 'self-verify: %s is held by another process (set SELF_VERIFY_SESSION to a unique id)\n' \
+        "$SELF_VERIFY_SOCKET" >&2
       return 1
     fi
     rm -f "$SELF_VERIFY_SOCKET"
@@ -303,6 +354,10 @@ sv_wait() { sv_ax wait "$@"; }
 # AXPress one element: sv_press AXMenuItem Always. Refuses an element without
 # an AXPress action, because AX reports success for those and nothing happens.
 sv_press() { sv_ax press "$@"; }
+# Perform one named action: a standard one by AX name, a custom one by the
+# display name the tree shows: sv_action AXButton Workspace "Add Project".
+# Refuses an action the element does not offer and lists the ones it does.
+sv_action() { sv_ax action "$@"; }
 # Focus a text field and set its value: sv_set_value AXTextField "Filter branches" main
 sv_set_value() { sv_ax set-value "$@"; }
 # Select an outline or table row by its text (Settings sidebar).
@@ -357,6 +412,111 @@ sv_hover() {
     return 1
   }
   sv_tool hover "$pid" "$1" "$2"
+}
+
+# Crash bracket for one UI step: sv_crash_mark, the step, sv_crash_check.
+# A complete AX walk does not prove the absence of a crash: the app can
+# crash a moment later (lessons-learned 2026-11-09). The check fails when
+# the instance is gone or ReportCrash wrote a new Codans-*.ips for the
+# instance PID. Release, dev, and test instances all write Codans-*.ips, so a
+# report counts only when its PID is the marked instance.
+sv_crash_dir() { printf '%s\n' "${SELF_VERIFY_CRASH_DIR:-$HOME/Library/Logs/DiagnosticReports}"; }
+sv_crash_mark_file() { printf '%s\n' "$SELF_VERIFY_DIR/crash-mark"; }
+
+sv_crash_reports() {
+  find "$(sv_crash_dir)" -maxdepth 1 -name 'Codans-*.ips' 2>/dev/null | sort
+}
+
+# Record the instance PID (line 1) and the reports that exist now.
+sv_crash_mark() {
+  local pid
+  pid="$(sv_pid)" || {
+    printf 'self-verify: no running instance to mark\n' >&2
+    return 1
+  }
+  { printf '%s\n' "$pid"; sv_crash_reports; } >"$(sv_crash_mark_file)"
+}
+
+# Print each report written since the mark for <pid>: its path, the
+# exception, and the top frames of the crashed thread.
+# The script comes on stdin, so the report paths go in a file.
+sv_crash_new_reports() {
+  local list="$SELF_VERIFY_DIR/crash-reports"
+  sv_crash_reports >"$list"
+  python3 - "$(sv_crash_mark_file)" "$list" "$1" "${SELF_VERIFY_CRASH_FRAMES:-15}" <<'PY'
+import json, sys
+mark, listing, pid, limit = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+with open(mark) as f:
+    known = set(f.read().splitlines()[1:])
+with open(listing) as f:
+    paths = f.read().splitlines()
+for path in paths:
+    if path in known:
+        continue
+    try:
+        with open(path) as f:
+            body = json.loads(f.read().split("\n", 1)[1])
+    except (OSError, ValueError, IndexError):
+        continue  # Not a crash report, or still being written.
+    if body.get("pid") != pid:
+        continue
+    exc = body.get("exception", {})
+    print(f"crash report: {path}")
+    print(f"  {exc.get('type', '?')} ({exc.get('signal', '?')}) {exc.get('subtype', '')}".rstrip())
+    images = body.get("usedImages", [])
+    threads = body.get("threads", [])
+    crashed = next((t for t in threads if t.get("triggered")), None)
+    if crashed is None:
+        index = body.get("faultingThread")
+        crashed = threads[index] if isinstance(index, int) and index < len(threads) else {}
+    for i, frame in enumerate(crashed.get("frames", [])[:limit]):
+        index = frame.get("imageIndex")
+        image = images[index].get("name", "?") if isinstance(index, int) and index < len(images) else "?"
+        if "symbol" in frame:
+            where = f"{frame['symbol']} + {frame.get('symbolLocation', 0)}"
+        else:
+            where = hex(frame.get("imageOffset", 0))
+        print(f"  {i:>3} {image:<24} {where}")
+PY
+}
+
+# Wait SELF_VERIFY_CRASH_SETTLE seconds (default 3), then fail when the
+# marked instance is gone or a new report names its PID. A dead instance gets
+# up to SELF_VERIFY_CRASH_WAIT more seconds (default 15) for ReportCrash to
+# write the report.
+sv_crash_check() {
+  local mark pid reports gone=0 attempt
+  mark="$(sv_crash_mark_file)"
+  [ -s "$mark" ] || {
+    printf 'self-verify: call sv_crash_mark before sv_crash_check\n' >&2
+    return 1
+  }
+  pid="$(sed -n 1p "$mark")"
+  sleep "${SELF_VERIFY_CRASH_SETTLE:-3}"
+  [ "$(sv_pid 2>/dev/null)" = "$pid" ] || gone=1
+  reports="$(sv_crash_new_reports "$pid")"
+  if [ "$gone" = 1 ] && [ -z "$reports" ]; then
+    for attempt in $(seq 1 "$(awk -v w="${SELF_VERIFY_CRASH_WAIT:-15}" 'BEGIN { print int(w * 2) }')"); do
+      sleep 0.5
+      reports="$(sv_crash_new_reports "$pid")"
+      [ -z "$reports" ] || break
+    done
+  fi
+  if [ "$gone" = 0 ] && [ -z "$reports" ]; then
+    printf 'self-verify: crash check passed: pid %s is alive, no new crash report\n' "$pid"
+    return 0
+  fi
+  if [ "$gone" = 1 ]; then
+    printf 'self-verify: crash check FAILED: instance pid %s is gone\n' "$pid" >&2
+  else
+    printf 'self-verify: crash check FAILED: instance pid %s wrote a crash report\n' "$pid" >&2
+  fi
+  if [ -n "$reports" ]; then
+    printf '%s\n' "$reports" >&2
+  else
+    printf 'self-verify: no new Codans-*.ips report for pid %s in %s\n' "$pid" "$(sv_crash_dir)" >&2
+  fi
+  return 1
 }
 
 # PIDs that hold files under the private cache dir (zmx daemons and their

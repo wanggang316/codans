@@ -119,11 +119,13 @@ nonisolated enum RemoteSurfaceCommand {
   /// console's unlock). Keychain-backed CLIs — Claude Code's OAuth token
   /// lives there — would otherwise report "Not logged in" with no context.
   /// The check is a single local `security` call on the host; non-Darwin
-  /// hosts skip it entirely. No apostrophes in the text — it crosses several
-  /// single-quoting layers.
+  /// hosts skip it entirely. A shell that `guiSessionSpawn` started in the
+  /// GUI session sees the unlocked keychain, so the notice only shows when
+  /// that path was not available. No apostrophes in the text — it crosses
+  /// several single-quoting layers.
   static let lockedKeychainNotice =
     #"if [ "$(uname)" = Darwin ] && ! security show-keychain-info >/dev/null 2>&1; then "#
-    + #"printf '\033[2m── Keychain is locked in this SSH session; keychain-backed CLIs (e.g. claude) may ask to log in. Fix: security unlock-keychain ──\033[0m\r\n'; fi; "#
+    + #"printf '\033[2m── Keychain is locked in this SSH session; keychain-backed CLIs (e.g. claude) may ask to log in. Fix: security unlock-keychain, or install zmx on the host ──\033[0m\r\n'; fi; "#
 
   /// The default shell for the worktree: cd into the remote path (best-effort),
   /// record this pane's controlling tty for the host-side foreground probe
@@ -156,6 +158,7 @@ nonisolated enum RemoteSurfaceCommand {
     return
       terminfoFallback
       + "if command -v zmx >/dev/null 2>&1; then "
+      + guiSessionSpawn(hostSession: hostSession, sessionCommand: sessionCommand)
       + "zmx attach \(hostSession) \(sessionCommand)\n"
       + "codans_rc=$?\n"
       + "[ \"$codans_rc\" -eq 0 ] && exit 0\n"
@@ -163,6 +166,53 @@ nonisolated enum RemoteSurfaceCommand {
       + "\n"
       + "fi\n"
       + loginShellRun(worktreeShell)
+  }
+
+  /// On a macOS host whose keychain is locked for this SSH session, start the
+  /// host-side `zmx` daemon in the user's GUI login session instead of under
+  /// sshd. A process inherits its login session from its parent, and only the
+  /// GUI session sees the unlocked login keychain, so a daemon spawned by the
+  /// `zmx attach` below would give the shell no keychain access: git's
+  /// `osxkeychain` helper fails with -25308 and `gh` / `claude` lose their
+  /// tokens. `launchctl submit` from an SSH session runs the job in the GUI
+  /// session when the user is logged in at the console. The job runs a
+  /// throwaway `zmx attach`, which creates the daemon there; the job is
+  /// removed once the session is listed, which stops that client and leaves
+  /// the daemon. The `attach` that follows then joins the daemon. Only
+  /// `attach` and `list --short` are used, so any `zmx` release works.
+  ///
+  /// `attach` needs a terminal, which a launchd job does not have: `script`
+  /// supplies one. `script` writes an end-of-file character to that terminal
+  /// when its own input ends, which would stop the new shell, so its input is
+  /// a `tail -f /dev/null` that never ends.
+  ///
+  /// The `gui/<uid>` domain check skips launchd when nobody is logged in at
+  /// the console: the legacy `submit` would then pick a background domain,
+  /// which has no keychain either. Without that domain, a failed submit, or a
+  /// timeout, the `attach` creates the daemon as before.
+  /// `TMPDIR` / `XDG_RUNTIME_DIR` / `ZMX_DIR` are forwarded only when set,
+  /// because they select the socket directory both sides must agree on.
+  static func guiSessionSpawn(hostSession: String, sessionCommand: String) -> String {
+    let listed = "zmx list --short 2>/dev/null | grep -qx \(hostSession)"
+    let label = "com.codans.zmx-spawn.\(hostSession)"
+    let forwardedEnvironment = ["TMPDIR", "XDG_RUNTIME_DIR", "ZMX_DIR", "LANG", "TERM"]
+      .map { "${\($0)+\"\($0)=$\($0)\"}" }
+      .joined(separator: " ")
+    // `$0` is the zmx path and `$@` the session command, so neither is quoted again.
+    let throwawayAttach =
+      #"/bin/sh -c 'tail -f /dev/null | script -q /dev/null "$0" attach "#
+      + hostSession + #" "$@"' "$(command -v zmx)" "# + sessionCommand
+    return
+      #"if [ "$(uname)" = Darwin ] && ! security show-keychain-info >/dev/null 2>&1 "#
+      + #"&& launchctl print "gui/$(id -u)" >/dev/null 2>&1 && ! "# + listed + "; then\n"
+      + "launchctl remove \(label) 2>/dev/null\n"
+      + "if launchctl submit -l \(label) -- /usr/bin/env \(forwardedEnvironment) PATH=\"$PATH\" "
+      + throwawayAttach + " 2>/dev/null; then\n"
+      + "codans_n=0\n"
+      + "while [ \"$codans_n\" -lt 30 ] && ! \(listed); do sleep 0.1; codans_n=$((codans_n + 1)); done\n"
+      + "launchctl remove \(label) 2>/dev/null\n"
+      + "fi\n"
+      + "fi\n"
   }
 
   /// Reconnect script, used by the loop after a dropped connection: reattach the
@@ -226,6 +276,43 @@ nonisolated enum SSHReconnectLoop {
   static let maxDelaySeconds = 15
   static let minSessionSeconds = 3
 
+  /// Turns off the terminal modes a remote program can leave on when its
+  /// connection drops before it can clean up. Without this, a mouse mode
+  /// (e.g. Claude Code's any-event tracking with SGR encoding) stays on, and
+  /// the fresh shell after the reconnect echoes each report as typed input.
+  /// This is a targeted reset, not RIS (`ESC c`): the screen, the scrollback,
+  /// and the notices stay visible. A surviving host `zmx` session replays the
+  /// modes its program still holds when it re-attaches.
+  static let terminalModeResetSequence =
+    [
+      // Mouse tracking and encodings.
+      "\u{1B}[?9l", "\u{1B}[?1000l", "\u{1B}[?1001l", "\u{1B}[?1002l", "\u{1B}[?1003l",
+      "\u{1B}[?1005l", "\u{1B}[?1006l", "\u{1B}[?1015l", "\u{1B}[?1016l",
+      // Focus reporting, bracketed paste, synchronized output.
+      "\u{1B}[?1004l", "\u{1B}[?2004l", "\u{1B}[?2026l",
+      // Ghostty keeps one kitty keyboard stack per screen, and the alternate
+      // screen keeps its stack after 1049l, so the next program to enter it
+      // would inherit the flags. Pop the stack of the current screen before
+      // leaving it; the primary screen's stack is popped below.
+      "\u{1B}[<99u",
+      // Primary screen, visible cursor, normal cursor keys (DECCKM), normal keypad.
+      // Leaving 1049 restores the primary screen's saved cursor, which is the
+      // top-left corner when none was saved, so the output would be written
+      // over. Save the cursor first: on the primary screen the restore then
+      // keeps it in place; on the alternate screen the save goes to that
+      // screen and the primary one gets its own cursor back.
+      "\u{1B}7", "\u{1B}[?1049l", "\u{1B}[?25h", "\u{1B}[?1l", "\u{1B}>",
+      // Pop the primary screen's kitty keyboard stack; modifyOtherKeys off.
+      "\u{1B}[<99u", "\u{1B}[>4;0m",
+      // SGR reset.
+      "\u{1B}[0m",
+    ].joined()
+
+  /// `printf` line that writes `terminalModeResetSequence`. The format holds
+  /// no `%` and no `'`, so it crosses the outer single-quoting layers as is.
+  static let terminalModeResetCommand =
+    "printf '" + terminalModeResetSequence.replacingOccurrences(of: "\u{1B}", with: "\\033") + "'"
+
   static func script(connect: String, reconnect: String) -> String {
     let retryNotice =
       #"printf '\033[1;33m── Connection ended (exit %s). Retrying in %ss. Press Ctrl-C to stop. ──\033[0m\r\n' "$codans_rc" "$codans_delay""#
@@ -244,6 +331,7 @@ nonisolated enum SSHReconnectLoop {
       fi
       codans_rc=$?
       codans_dur=$((SECONDS - codans_t0))
+      \(terminalModeResetCommand)
       if [ "$codans_dur" -ge \(minSessionSeconds) ]; then
       [ "$codans_rc" -ne 255 ] && exit "$codans_rc"
       codans_mode=reconnect

@@ -1,0 +1,581 @@
+---
+import Base from "../layouts/Base.astro";
+import BrewCommand from "../components/BrewCommand.astro";
+import Download from "../components/Download.astro";
+import Frames from "../components/Frames.astro";
+import GitHubIcon from "../components/GitHubIcon.astro";
+import GitLabIcon from "../components/GitLabIcon.astro";
+import Shot from "../components/Shot.astro";
+import { dictionary, type Locale } from "../i18n";
+import { LINKS } from "../lib/links";
+import { THEME_COLUMNS } from "../lib/themes";
+import { TRAIT_STYLES } from "../lib/traits";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = dictionary(locale);
+const traits = t.hero.traits.map((trait) => ({ ...trait, ...TRAIT_STYLES[trait.id] }));
+const [ledeStart, ledeEnd] = t.hero.lede
+  .replace("{article}", `<span data-trait-article>${traits[0].article}</span>`)
+  .split("{trait}");
+
+// The colors of the sidebar filter pills in the app.
+const FILTER_COLORS: Record<string, string> = {
+  remote: "#5b7cfa",
+  workspace: "#d946ef",
+  pr: "#34c759",
+  unread: "#ff9f0a",
+};
+---
+
+<Base locale={locale} page="/" title={t.meta.title} description={t.meta.description}>
+  <div class="wrap">
+    <section class="pt-12 sm:pt-20">
+      <h1 class="display hero-title max-w-[16em]" data-hero-title set:html={t.hero.title} />
+      <p class="copy mt-6 max-w-[56em] text-[16px] text-balance">
+        <Fragment set:html={ledeStart} /><span class="trait" data-traits={JSON.stringify(traits)} style={`--trait:${traits[0].color}`}><svg class="trait-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" set:html={traits[0].icon} /><span class="trait-label">{traits[0].label}</span></span><Fragment set:html={ledeEnd} />
+        <span class="block" set:html={t.hero.ledeMore} />
+      </p>
+      <div class="mt-8">
+        <Download locale={locale} />
+      </div>
+      <p class="copy mt-3.5 text-[13px]">{t.hero.requirements}</p>
+    </section>
+
+  </div>
+
+  <section class="tour" data-tour aria-label={t.hero.tabsLabel}>
+    <div class="tour-views">
+      {
+        t.hero.views.map((view, index) => (
+          <div
+            class="tour-view"
+            id={`tour-view-${index}`}
+            role="tabpanel"
+            aria-labelledby={`tour-tab-${index}`}
+            data-active={index === 0 ? "" : undefined}
+            data-near={index === 0 ? "" : undefined}
+          >
+            <Shot
+              id={view.shot}
+              alt={view.alt}
+              eager={index === 0}
+              sizes="(min-width: 1364px) 1332px, calc(100vw - 32px)"
+              class="tour-shot"
+            />
+          </div>
+        ))
+      }
+    </div>
+    <div class="tour-tabs" role="tablist" aria-label={t.hero.tabsLabel}>
+      {
+        t.hero.views.map((view, index) => (
+          <button
+            type="button"
+            role="tab"
+            class="tour-tab"
+            id={`tour-tab-${index}`}
+            aria-label={view.label}
+            title={view.label}
+            aria-controls={`tour-view-${index}`}
+            aria-selected={index === 0 ? "true" : "false"}
+            tabindex={index === 0 ? 0 : -1}
+            data-view={index}
+          />
+        ))
+      }
+    </div>
+  </section>
+
+  <div class="wrap">
+    <section class="section" id="agent-first">
+      <header class="section-head">
+        <h2 class="heading">{t.agentFirst.title}</h2>
+        <p class="copy">{t.agentFirst.lede}</p>
+      </header>
+      <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {
+          t.agentFirst.cards.map((card) => (
+            <article class="card">
+              <Frames ids={card.shots} alt={card.alt} class="card-shot" />
+              <h3 class="card-title" set:html={card.title} />
+              <p class="copy card-body" set:html={card.body} />
+            </article>
+          ))
+        }
+      </div>
+    </section>
+
+    <section class="section" id="parallel">
+      <header class="section-head">
+        <h2 class="heading">{t.parallel.title}</h2>
+        <p class="copy">{t.parallel.lede}</p>
+      </header>
+      <div class="mt-10 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div class="card card-flush">
+          <Shot
+            id="sidebar"
+            alt={t.parallel.sidebarAlt}
+            sizes="(min-width: 1024px) 460px, 100vw"
+            class="h-full max-h-[620px] object-cover object-top"
+          />
+        </div>
+        <ul class="rows panel flex flex-col justify-center">
+          {
+            t.parallel.points.map((point) => (
+              <li>
+                <h3 class="subheading">{point.title}</h3>
+                <p class="copy mt-2">{point.body}</p>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="pull-requests">
+      <header class="section-head">
+        <h2 class="heading">{t.pr.title}</h2>
+        <p class="copy prose-copy" set:html={t.pr.lede} />
+      </header>
+      <div class="mt-10 grid gap-4 sm:grid-cols-2">
+        {
+          t.pr.platforms.map((platform) => (
+            <article class="panel">
+              <header class="flex items-center gap-3.5">
+                {platform.id === "github" ? <GitHubIcon size={30} /> : <GitLabIcon size={30} />}
+                <div>
+                  <h3 class="subheading">{platform.name}</h3>
+                  <p class="copy mt-0.5 text-[13px]" set:html={platform.via} />
+                </div>
+              </header>
+              <ul class="checks copy mt-6">
+                {platform.items.map((item) => (
+                  <li data-unsupported={"unsupported" in item ? "" : undefined}>
+                    <span>{item.text}</span>
+                    {"unsupported" in item && <small>{item.unsupported}</small>}
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))
+        }
+      </div>
+    </section>
+
+    <section class="section" id="projects">
+      <header class="section-head">
+        <h2 class="heading">{t.more.projects.title}</h2>
+        <p class="copy">{t.more.projects.lede}</p>
+      </header>
+      <div class="mt-10" data-switcher>
+        <div class="pill-tabs" role="tablist" aria-label={t.more.projects.title}>
+          {
+            t.more.projects.items.map((item, index) => (
+              <button
+                type="button"
+                role="tab"
+                class="pill-tab"
+                style={`--tab: ${FILTER_COLORS[item.id]}`}
+                id={`filter-tab-${item.id}`}
+                aria-controls={`filter-panel-${item.id}`}
+                aria-selected={index === 0 ? "true" : "false"}
+                tabindex={index === 0 ? 0 : -1}
+              >
+                {item.tab}
+              </button>
+            ))
+          }
+        </div>
+        <div class="frames mt-4">
+          {
+            t.more.projects.items.map((item, index) => (
+              <div
+                class="frame card card-tinted grid items-center gap-x-10 gap-y-2 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]"
+                style={`--tab: ${FILTER_COLORS[item.id]}`}
+                id={`filter-panel-${item.id}`}
+                role="tabpanel"
+                aria-labelledby={`filter-tab-${item.id}`}
+                data-active={index === 0 ? "" : undefined}
+              >
+                <Shot
+                  id={`filter-${item.id}`}
+                  alt={item.alt}
+                  sizes="(min-width: 1024px) 660px, 100vw"
+                  class="card-shot"
+                />
+                <div class="lg:pr-6">
+                  <h3 class="card-title">{item.title}</h3>
+                  <p class="copy card-body">{item.body}</p>
+                </div>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+
+    </section>
+
+    <section class="section" id="themes">
+      <header class="section-head">
+        <h2 class="heading">{t.more.themes.title}</h2>
+        <p class="copy">{t.more.themes.body}</p>
+      </header>
+      <div class="themes">
+        <div class="themes-plane">
+          {
+            // The plane must cover the tilted window, so the columns repeat. A repeated tile is
+            // decoration: it has no alternative text.
+            [0, 1].flatMap((pass) =>
+              THEME_COLUMNS.map((column) => (
+                <ul class="themes-column" aria-hidden={pass ? "true" : undefined}>
+                  {[...column, ...column, ...column].map((item, index) => (
+                    <li aria-hidden={!pass && index >= column.length ? "true" : undefined}>
+                      <Shot
+                        id={item.shot}
+                        alt={!pass && index < column.length ? `${item.name} ${t.more.themes.altSuffix}` : ""}
+                        class="rounded-md"
+                      />
+                      <p class="copy mt-1.5 text-[11.5px]">{item.name}</p>
+                    </li>
+                  ))}
+                </ul>
+              )),
+            )
+          }
+        </div>
+      </div>
+
+    </section>
+
+    <section class="section" id="quick-actions">
+      <header class="section-head">
+        <h2 class="heading">{t.more.speed.title}</h2>
+        <p class="copy">{t.more.speed.lede}</p>
+      </header>
+      <div class="mt-10 grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" data-switcher>
+        <div class="panel switcher-list" role="tablist" aria-orientation="vertical" aria-label={t.more.speed.title}>
+          {
+            t.more.speed.items.map((item, index) => (
+              <button
+                type="button"
+                role="tab"
+                class="switcher-item"
+                id={`quick-tab-${index}`}
+                aria-controls={`quick-panel-${index}`}
+                aria-selected={index === 0 ? "true" : "false"}
+                tabindex={index === 0 ? 0 : -1}
+              >
+                <span class="subheading">{item.title}</span>
+                <span class="copy" set:html={item.body} />
+              </button>
+            ))
+          }
+        </div>
+        <div class="card card-flush frames">
+          {
+            t.more.speed.items.map((item, index) => (
+              <div
+                class="frame"
+                id={`quick-panel-${index}`}
+                role="tabpanel"
+                aria-labelledby={`quick-tab-${index}`}
+                data-active={index === 0 ? "" : undefined}
+              >
+                <Shot id={item.shot} alt={item.alt} sizes="(min-width: 1024px) 660px, 100vw" class="card-shot" />
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="inverse cta mt-24">
+      <h2 class="display">{t.cta.title}</h2>
+      <div class="mt-9 flex flex-wrap items-center gap-3">
+        <Download locale={locale} />
+        <a href={LINKS.repo} class="btn btn-quiet">
+          <GitHubIcon size={17} />
+          {t.cta.source}
+        </a>
+      </div>
+      <div class="mt-4">
+        <BrewCommand locale={locale} />
+      </div>
+      <p class="copy mt-4 text-[13px]">{t.hero.requirements}</p>
+    </section>
+  </div>
+</Base>
+
+<script>
+  // Hero lede: the product traits take turns in the chip. The chip changes its width in a
+  // transition, so the words after it move, and do not jump.
+  const chip = document.querySelector<HTMLElement>("[data-traits]");
+  if (chip && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const traits: { article: string; label: string; color: string; icon: string }[] = JSON.parse(
+      chip.dataset.traits ?? "[]",
+    );
+    const label = chip.querySelector<HTMLElement>(".trait-label")!;
+    const icon = chip.querySelector<SVGElement>(".trait-icon")!;
+    const article = document.querySelector<HTMLElement>("[data-trait-article]");
+    let index = 0;
+    window.setInterval(() => {
+      if (document.hidden) return;
+      chip.dataset.state = "out";
+      window.setTimeout(() => {
+        index = (index + 1) % traits.length;
+        const trait = traits[index];
+        const from = chip.getBoundingClientRect().width;
+        chip.style.width = "";
+        label.textContent = trait.label;
+        icon.innerHTML = trait.icon;
+        if (article) article.textContent = trait.article;
+        chip.style.setProperty("--trait", trait.color);
+        const to = chip.getBoundingClientRect().width;
+        chip.style.width = `${from}px`;
+        void chip.offsetWidth;
+        chip.style.width = `${to}px`;
+        chip.dataset.state = "in";
+      }, 180);
+    }, 2800);
+  }
+
+  // During a scroll the tiles of the
+  // mark flicker in rounds; a round that has started always plays to its end. A faster scroll
+  // makes the flicker faster.
+  const header = document.querySelector<HTMLElement>(".site-header");
+  const heroTitle = document.querySelector<HTMLElement>("[data-hero-title]");
+  const brand = header?.querySelector<HTMLElement>(".brand");
+  if (header && heroTitle && brand) {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let sparking = false;
+    let ended = 0;
+    let lastScroll = 0;
+    let lastY = window.scrollY;
+    let speed = 0;
+    let rate = 1;
+    let settleTimer = 0;
+    // CSS moves the title where the browser has scroll-driven animations. In other browsers
+    // the script changes the opacity only.
+    const scripted = !still && !CSS.supports("animation-timeline: scroll()");
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      heroTitle.style.opacity = String(1 - Math.min(1, Math.max(0, window.scrollY / 96)));
+    };
+    const onScroll = () => {
+      if (scripted && !ticking) {
+        ticking = true;
+        window.requestAnimationFrame(update);
+      }
+      if (still) return;
+      // Scroll speed in pixels per second, smoothed. 0 gives rate 0.6; 2400 and more give rate 3.
+      const now = performance.now();
+      const elapsed = now - lastScroll;
+      const moved = Math.abs(window.scrollY - lastY);
+      if (elapsed > 0 && elapsed < 250) speed = speed * 0.7 + ((moved / elapsed) * 1000) * 0.3;
+      else speed = 0;
+      lastScroll = now;
+      lastY = window.scrollY;
+      rate = Math.min(3, 0.6 + speed / 1000);
+      if (!sparking) startRound();
+      applyRate();
+      // After the scroll stops, a slow round goes on at the usual speed.
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        rate = Math.max(rate, 1);
+        applyRate();
+      }, 160);
+    };
+    const applyRate = () => {
+      for (const animation of brand.getAnimations({ subtree: true })) {
+        if ((animation as CSSAnimation).animationName === "logo-spark-once") animation.updatePlaybackRate(rate);
+      }
+    };
+    const startRound = () => {
+      sparking = true;
+      ended = 0;
+      brand.dataset.spark = "";
+      window.requestAnimationFrame(applyRate);
+    };
+    const tiles = brand.querySelectorAll(".logo-tile").length;
+    brand.addEventListener("animationend", (event) => {
+      if (event.animationName !== "logo-spark-once" || ++ended < tiles) return;
+      delete brand.dataset.spark;
+      sparking = false;
+      // The page still moves: play the next round.
+      if (performance.now() - lastScroll < 200) {
+        void brand.offsetWidth;
+        startRound();
+      }
+    });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    if (scripted) update();
+  }
+
+  // Reveal on scroll: a block below the first screen fades in and rises when it comes into
+  // view. Blocks that share a row come in one after the other.
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const blocks = document.querySelectorAll<HTMLElement>(
+      "main .section-head, main article.card, main .panel, main .card-flush, main .pill-tabs, main [data-switcher] > .frames, main .themes, main .cta",
+    );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          (entry.target as HTMLElement).dataset.reveal = "in";
+          observer.unobserve(entry.target);
+        }
+      },
+      { rootMargin: "0px 0px -8% 0px" },
+    );
+    for (const block of blocks) {
+      // A block that is on screen at the start stays as it is.
+      if (block.getBoundingClientRect().top < window.innerHeight) continue;
+      const row = [...(block.parentElement?.children ?? [])].filter(
+        (item) => (item as HTMLElement).offsetTop === block.offsetTop,
+      );
+      block.style.setProperty("--reveal-delay", `${Math.min(row.indexOf(block), 3) * 90}ms`);
+      block.dataset.reveal = "";
+      observer.observe(block);
+    }
+  }
+
+  // Frames in a card play while the pointer is over the card. On a device
+  // without hover they play while they are on screen.
+  const canHover = window.matchMedia("(hover: hover)").matches;
+  const whileActive = (target: Element, start: () => void, stop: () => void) => {
+    if (canHover) {
+      target.addEventListener("mouseenter", start);
+      target.addEventListener("mouseleave", stop);
+    } else {
+      new IntersectionObserver(([entry]) => (entry.isIntersecting ? start() : stop()), {
+        threshold: 0.7,
+      }).observe(target);
+    }
+  };
+
+  for (const frames of document.querySelectorAll<HTMLElement>("[data-frames]")) {
+    const items = [...frames.querySelectorAll<HTMLElement>(".frame")];
+    const dots = [...frames.querySelectorAll<HTMLElement>(".frames-dots i")];
+    let current = 0;
+    let timer: number | undefined;
+    const show = (index: number) => {
+      current = index % items.length;
+      items.forEach((item, i) => item.toggleAttribute("data-active", i === current));
+      dots.forEach((dot, i) => dot.toggleAttribute("data-active", i === current));
+    };
+    whileActive(
+      frames.closest(".card") ?? frames,
+      () => {
+        window.clearInterval(timer);
+        show(1);
+        timer = window.setInterval(() => show(current + 1), 3000);
+      },
+      () => {
+        window.clearInterval(timer);
+        show(0);
+      },
+    );
+    // A click hands the frames to the reader: each click shows the next frame, and the
+    // frames play by themselves again the next time the card becomes active.
+    frames.addEventListener("click", () => {
+      window.clearInterval(timer);
+      show(current + 1);
+    });
+  }
+
+  // A switcher: a list of tabs on one side and one picture for each tab on the other.
+  for (const switcher of document.querySelectorAll<HTMLElement>("[data-switcher]")) {
+    const tabs = [...switcher.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const panels = [...switcher.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    const select = (index: number) => {
+      const next = (index + tabs.length) % tabs.length;
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === next));
+        tab.tabIndex = i === next ? 0 : -1;
+      });
+      panels.forEach((panel, i) => panel.toggleAttribute("data-active", i === next));
+      return next;
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => select(i));
+      tab.addEventListener("keydown", (event) => {
+        const step =
+          event.key === "ArrowDown" || event.key === "ArrowRight"
+            ? 1
+            : event.key === "ArrowUp" || event.key === "ArrowLeft"
+              ? -1
+              : 0;
+        if (!step) return;
+        event.preventDefault();
+        tabs[select(i + step)].focus();
+      });
+    });
+  }
+
+  // The tour advances by itself until the reader takes over.
+  for (const tour of document.querySelectorAll<HTMLElement>("[data-tour]")) {
+    const tabs = [...tour.querySelectorAll<HTMLButtonElement>("[data-view]")];
+    const panels = [...tour.querySelectorAll<HTMLElement>(".tour-view")];
+    let current = 0;
+    let timer: number | undefined;
+
+    const show = (index: number) => {
+      current = (index + tabs.length) % tabs.length;
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === current));
+        tab.tabIndex = i === current ? 0 : -1;
+      });
+      panels.forEach((panel, i) => panel.toggleAttribute("data-active", i === current));
+      near();
+    };
+    // A scene loads when it is one step away. A scene that is farther is out of the layout,
+    // and a lazy image out of the layout does not load.
+    const near = () =>
+      panels.forEach((panel, i) => {
+        const distance = Math.abs(i - current);
+        if (distance <= 1 || distance === panels.length - 1) panel.dataset.near = "";
+      });
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      tour.removeAttribute("data-auto");
+    };
+
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => {
+        stop();
+        show(i);
+      });
+      tab.addEventListener("keydown", (event) => {
+        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        stop();
+        show(current + step);
+        tabs[current].focus();
+      });
+    });
+    // A click on the left half of a scene goes back; on the right half, forward.
+    const views = tour.querySelector<HTMLElement>(".tour-views");
+    views?.addEventListener("click", (event) => {
+      const box = views.getBoundingClientRect();
+      stop();
+      show(current + (event.clientX < box.left + box.width / 2 ? -1 : 1));
+    });
+    tour.addEventListener("pointerdown", stop);
+
+    // The neighbors of the first scene load after the page, not with it.
+    if (document.readyState === "complete") near();
+    else window.addEventListener("load", near, { once: true });
+
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      tour.toggleAttribute("data-auto", true);
+      timer = window.setInterval(() => show(current + 1), 6000);
+    }
+  }
+</script>

@@ -158,7 +158,7 @@ ProjectReconciler.reconcile
 | Header | 组行：组名 + 「Group · <Workspace>」，不打开分支 popover；成员行与普通 worktree 相同 |
 | 分支切换器 | `blockedBranches` 按 `repoRoot(for:)` 分组，只统计同仓库的兄弟行 |
 | 侧栏筛选 | 分类与 PR 筛选作用于成员行；有匹配成员的组行保持可见，并在筛选视图中展开 |
-| Settings | Workspace 的 Projects 一节列出源项目（名称、实时分支、路径），Add Project 菜单、Add Folder…、每行 Remove…（确认框附在表单上，列出该引用行的运行中终端） |
+| Settings | Workspace 的 Projects 一节列出源项目（名称、实时分支、路径），Add Project 菜单（与 New Workspace sheet 的 Add Project 菜单内容相同：共用 `ProjectMenuContent`，Recent + Projects，行带项目图标和颜色，动作菜单无勾选）、Add Folder…、每行 Remove…（确认框附在表单上，列出该引用行的运行中终端） |
 | IPC / CLI | `hierarchy.createWorktree` / `removeWorktree` 对 workspace 行返回 `invalidParams` / `conflict`；`codans tree` 按组嵌套，`--json` 带 `kind` 与 `workspaceGroup` |
 
 ### 组件边界
@@ -205,7 +205,7 @@ WorkspaceHandlers (workspace.*) ─┘
 
 - `createWorkspace`：校验根目录（D10/D12），把源解析为主工作区（已注册 Project、本地路径、远程 clone），写只有 `default` 的 manifest，同步链接，注册并 reconcile。不建分支、不切分支；回滚只删本次创建的根目录与 clone。
 - `addSource` / `removeSource`：只改 `projects`、同步链接、增删引用行；命名组不变，源目录不动。
-- GUI：Add 菜单「New Workspace…」打开 `CreateWorkspaceFeature`（`.addWorkspace`）：Title、Location、Projects（Add Project 菜单 / Add Folder… / Add Remote…）。Workspace 行的 Add Project… 打开 `.addSource`。样式与 Settings 一致：`Form` + `.formStyle(.grouped)`，按钮栏在表单下方。新加入的引用行被选中并展开 `default`。
+- GUI：Add 菜单「New Workspace…」打开 `CreateWorkspaceFeature`（`.addWorkspace`）：Title、Location、Projects（Add Project 菜单 / Add Folder… / Add Remote…）。Workspace 行的 Add Project… 打开 `.addSource`。Add Project 菜单与 New Agent 的 Project 菜单共用 `ProjectMenuContent`：候选为本机、git、非 workspace、且未在 sheet 或 Workspace 中列出的项目；过滤后候选多于 3 个时显示 Recent（`lastActiveAt` 最新的 3 个，新的在前），下方是一个 Projects 分组，不按 Host 分组，没有搜索框。行显示项目在侧栏中的图标和颜色（含自定义图标）。它是动作菜单：没有勾选，选中的项目加入列表后从菜单中消失。样式与 Settings 一致：`Form` + `.formStyle(.grouped)`，按钮栏在表单下方。新加入的引用行被选中并展开 `default`。
 
 ### 新建组
 

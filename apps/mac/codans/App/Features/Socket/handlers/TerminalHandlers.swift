@@ -61,6 +61,10 @@ public final class TerminalHandlers {
   /// when it cannot be read. The daemon does not replay, so this is the
   /// source of truth while a new surface fills in.
   private let daemonScreen: @MainActor (PaneID) async -> String?
+  /// Whether the pane has a local daemon (its control socket exists). A
+  /// pane with one whose screen cannot be read is a read failure, not a
+  /// pane the surface may stand in for.
+  private let paneHasDaemon: @MainActor (PaneID) -> Bool
   private let logger = Logger(subsystem: "com.gumpw.codans.ipc", category: "terminal")
 
   public init(
@@ -69,7 +73,8 @@ public final class TerminalHandlers {
     clock: StabilityClock = SystemStabilityClock(),
     paneIsBusy: @escaping @MainActor (PaneID) -> Bool = { _ in false },
     attachDetached: @escaping @MainActor (PaneID) async -> Bool = { _ in false },
-    daemonScreen: @escaping @MainActor (PaneID) async -> String? = { _ in nil }
+    daemonScreen: @escaping @MainActor (PaneID) async -> String? = { _ in nil },
+    paneHasDaemon: @escaping @MainActor (PaneID) -> Bool = { _ in false }
   ) {
     self.sink = sink
     self.catalog = catalog
@@ -77,6 +82,7 @@ public final class TerminalHandlers {
     self.paneIsBusy = paneIsBusy
     self.attachDetached = attachDetached
     self.daemonScreen = daemonScreen
+    self.paneHasDaemon = paneHasDaemon
   }
 
   /// Optional completion wait on `sendInput`: poll until the pane is not
@@ -141,22 +147,27 @@ public final class TerminalHandlers {
       return .failed(.invalidParams(message: "sendInput requires {paneID, text}", path: nil))
     }
     let attached = await attachIfDetached(req.paneID, sink: sink)
-    // A surface attached by this call may still be replaying the daemon's
-    // screen, so its text is no capture baseline: rows that land later would
-    // read as the command's output. The daemon does not replay, so both ends
-    // of the capture come from its dump, and only from it: falling back to
-    // the surface, or mixing the two, would bring the replay back. When the
-    // daemon cannot be read before the send, nothing is sent.
-    var before: String?
-    let captureFromDaemon = req.capture == true && attached
-    if captureFromDaemon {
-      guard let dump = await readDaemonScreen(req.paneID) else {
-        return .failed(
-          .internal("pane.send --capture: cannot read the pane daemon's screen; nothing was sent, retry"))
-      }
-      before = dump
-    } else if req.capture == true {
-      before = sink.readText(paneID: req.paneID, extent: .screen)
+    // A surface may still be replaying the daemon's screen: one this call
+    // attached, and also one that another request or the UI attached just
+    // before. Replayed rows that land after the send would read as progress
+    // and as output. The daemon does not replay, so whenever its screen can
+    // be read, the wait takes both its evidence that the shell ran the text
+    // and the capture's before / after screens from the daemon only; mixing
+    // in the surface would bring the replay back. The surface is the source
+    // only for a pane with no local daemon (a remote pane without a local
+    // zmx). A pane with a daemon whose screen cannot be read may be
+    // replaying, so nothing is sent.
+    let daemonBefore = req.wait != nil ? await readDaemonScreen(req.paneID) : nil
+    if req.wait != nil, daemonBefore == nil, attached || paneHasDaemon(req.paneID) {
+      return .failed(
+        .internal(
+          "pane.send \(req.capture == true ? "--capture" : "--wait"): cannot read the pane daemon's screen; nothing was sent, retry"
+        ))
+    }
+    let surfaceBefore =
+      req.wait != nil && daemonBefore == nil ? sink.readText(paneID: req.paneID, extent: .screen) : nil
+    if req.capture == true, daemonBefore == nil, surfaceBefore == nil {
+      return .failed(.internal("pane.send --capture: cannot read the pane's screen; nothing was sent, retry"))
     }
     let ok = sink.sendInput(paneID: req.paneID, text: req.text)
     if !ok {
@@ -164,15 +175,19 @@ public final class TerminalHandlers {
     }
     var result = SendInputResult(delivered: true)
     if let wait = req.wait {
-      let outcome = await waitForCompletion(paneID: req.paneID, wait: wait, sink: sink)
+      let evidence: ProgressEvidence =
+        daemonBefore.map { .daemon(before: $0) } ?? .surface(before: surfaceBefore)
+      let outcome = await waitForCompletion(
+        paneID: req.paneID, wait: wait, sink: sink, evidence: evidence, sent: req.text)
       var after = outcome.text
-      if captureFromDaemon {
+      if req.capture == true, daemonBefore != nil {
         guard let dump = await readDaemonScreen(req.paneID) else {
           return .failed(
             .internal("pane.send --capture: the text was sent, but the pane daemon's screen could not be read to capture its output"))
         }
         after = dump
       }
+      let before = daemonBefore ?? surfaceBefore
       let output = req.capture == true
         ? Self.capturedOutput(before: before ?? "", after: after, sent: req.text) : nil
       result = SendInputResult(
@@ -193,8 +208,21 @@ public final class TerminalHandlers {
     let text: String
   }
 
+  /// Where the wait reads its evidence that the shell ran the sent text,
+  /// with the screen of that source before the send.
+  enum ProgressEvidence {
+    case surface(before: String?)
+    case daemon(before: String)
+  }
+
+  /// Completion needs a still screen and evidence that the shell ran the
+  /// text (see `screenShowsTheSendRan`). A still screen alone is not enough:
+  /// a prompt that draws slowly under load leaves the screen still with only
+  /// the terminal's echo of the typed line, before anything ran (#444). The
+  /// evidence is read only once the other conditions hold, so a daemon
+  /// source is not read on every poll.
   private func waitForCompletion(
-    paneID: PaneID, wait: SendWaitParams, sink: InputSink
+    paneID: PaneID, wait: SendWaitParams, sink: InputSink, evidence: ProgressEvidence, sent: String
   ) async -> CompletionOutcome {
     let timeout = max(wait.timeoutMillis, 1)
     let stable = max(wait.stableMillis ?? 500, 1)
@@ -208,14 +236,17 @@ public final class TerminalHandlers {
       let now = clock.nowMillis()
       let busy = paneIsBusy(paneID)
       if busy { busyObserved = true }
-      let text = sink.readText(paneID: paneID, extent: .screen) ?? ""
+      let read = sink.readText(paneID: paneID, extent: .screen)
+      let text = read ?? ""
       if text != lastText {
         lastText = text
         stableSince = now
       }
       let elapsed = now - start
       let quiet = now - stableSince
-      if !busy, quiet >= stable, busyObserved || elapsed >= grace {
+      if !busy, quiet >= stable, busyObserved || elapsed >= grace,
+        await sendRan(paneID: paneID, surface: read, evidence: evidence, sent: sent)
+      {
         return CompletionOutcome(completed: true, waitedMillis: elapsed, busyObserved: busyObserved, text: text)
       }
       if elapsed >= timeout {
@@ -227,6 +258,44 @@ public final class TerminalHandlers {
         return CompletionOutcome(completed: false, waitedMillis: elapsed, busyObserved: busyObserved, text: text)
       }
     }
+  }
+
+  private func sendRan(
+    paneID: PaneID, surface: String?, evidence: ProgressEvidence, sent: String
+  ) async -> Bool {
+    switch evidence {
+    case .surface(let before):
+      guard let surface else { return false }
+      return Self.screenShowsTheSendRan(screen: surface, before: before, sent: sent)
+    case .daemon(let before):
+      guard let screen = await daemonScreen(paneID) else { return false }
+      return Self.screenShowsTheSendRan(screen: screen, before: before, sent: sent)
+    }
+  }
+
+  /// Whether `screen` shows that the shell took the sent text: the screen
+  /// differs from the pre-send `before`, and, when the text ends with Enter,
+  /// its last non-blank row does not end with the last sent line. That row
+  /// is the echo of a typed line that has not run yet; after a run, the
+  /// shell draws its prompt below it.
+  static func screenShowsTheSendRan(screen: String, before: String?, sent: String) -> Bool {
+    if let before, screen == before { return false }
+    guard sent.last?.isNewline == true, let line = lastSentLine(sent) else { return true }
+    let lastRow = screen.split(whereSeparator: \.isNewline).last { !$0.allSatisfy(\.isWhitespace) }
+    guard let lastRow else { return true }
+    return !trimmingTrailingWhitespace(lastRow).hasSuffix(line)
+  }
+
+  /// The last non-blank line of the sent text, without surrounding whitespace.
+  static func lastSentLine(_ sent: String) -> String? {
+    sent.split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .last { !$0.isEmpty }
+  }
+
+  private static func trimmingTrailingWhitespace(_ row: Substring) -> Substring {
+    guard let last = row.lastIndex(where: { !$0.isWhitespace }) else { return row[row.startIndex..<row.startIndex] }
+    return row[...last]
   }
 
   /// The screen lines that appeared after the send: everything past the

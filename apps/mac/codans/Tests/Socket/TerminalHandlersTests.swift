@@ -433,6 +433,38 @@ struct TerminalHandlersTests {
     #expect(result.output == "ok")
   }
 
+  /// On a pane this call attached, replayed rows that land after the send
+  /// change the surface but prove nothing ran. While the daemon screen does
+  /// not move, the wait does not complete, so `--capture` reports a timeout
+  /// instead of an empty success (#444).
+  @Test
+  func sendWithCaptureAfterAnAttachDoesNotTakeReplayAsProgress() async throws {
+    let sink = FakeSink()
+    let pane = PaneID()
+    let rowsA = Array(repeating: "A", count: 20)
+    let oldScreen = (rowsA + Array(repeating: "B", count: 5) + rowsA).joined(separator: "\n")
+    let partial = rowsA.joined(separator: "\n")
+    sink.textScript[pane.raw] = [partial, partial, partial, oldScreen]
+    let server = Self.makeHarness(
+      sink: sink, clock: TerminalStabilityWaiterTests.VirtualClock(),
+      attachDetached: { paneID in
+        sink.registered.insert(paneID.raw)
+        return true
+      },
+      daemonScreen: { _ in oldScreen })
+    defer { server.stop() }
+    try InMemoryIPCServerTests.sendHello(server)
+    _ = try await server.awaitResponse()
+
+    try server.send(IPC.Request(id: "rp", method: .terminalSendInput, params: try Self.captureParams(pane)))
+    let response = try await server.awaitResponse()
+
+    #expect(response.error == nil)
+    let result = try #require(try response.result?.decoded(as: TerminalHandlers.SendInputResult.self))
+    #expect(result.completed == false)
+    #expect(sink.delivered.count == 1)
+  }
+
   /// A just-attached pane's capture must come from the daemon only. When
   /// the daemon cannot be read before the send, the call fails and types
   /// nothing; it never falls back to the replaying surface.
@@ -503,10 +535,10 @@ struct TerminalHandlersTests {
         capture: true))
   }
 
-  /// A pane that was attached before the call keeps the surface as its
-  /// capture source; the daemon is not read.
+  /// A pane attached before the call with no daemon screen to read (a
+  /// remote pane without a local zmx) captures from the surface.
   @Test
-  func sendWithCaptureOnAnAttachedPaneReadsTheSurface() async throws {
+  func sendWithCaptureOnAnAttachedPaneReadsTheSurfaceWhenNoDaemonScreen() async throws {
     let sink = FakeSink()
     let pane = PaneID()
     sink.registered.insert(pane.raw)
@@ -532,7 +564,139 @@ struct TerminalHandlersTests {
 
     #expect(response.error == nil)
     #expect(try response.result?.decoded(as: TerminalHandlers.SendInputResult.self).output == "ok")
-    #expect(daemonReads.value == 0)
+    #expect(daemonReads.value > 0)
+  }
+
+  /// Another request or the UI attached the pane just before this call, so
+  /// the surface is still replaying, but this call did not attach it. The
+  /// daemon screen is still the only source: replayed rows are neither
+  /// progress nor output (#444).
+  @Test
+  func sendWithCaptureOnAReplayingPaneThisCallDidNotAttachUsesTheDaemon() async throws {
+    let sink = FakeSink()
+    let pane = PaneID()
+    sink.registered.insert(pane.raw)
+    let rowsA = Array(repeating: "A", count: 20)
+    let oldScreen = (rowsA + Array(repeating: "B", count: 5) + rowsA).joined(separator: "\n")
+    let partial = rowsA.joined(separator: "\n")
+    sink.textScript[pane.raw] = [partial, partial, oldScreen]
+    // The shell runs only the second send's text.
+    let server = Self.makeHarness(
+      sink: sink, clock: TerminalStabilityWaiterTests.VirtualClock(),
+      daemonScreen: { _ in sink.delivered.count >= 2 ? oldScreen + "\ntrue\nok\n$ " : oldScreen })
+    defer { server.stop() }
+    try InMemoryIPCServerTests.sendHello(server)
+    _ = try await server.awaitResponse()
+
+    // The shell has not run the text: the replay alone must not complete.
+    try server.send(IPC.Request(id: "r1", method: .terminalSendInput, params: try Self.captureParams(pane)))
+    let first = try await server.awaitResponse()
+    #expect(first.error == nil)
+    let pending = try #require(try first.result?.decoded(as: TerminalHandlers.SendInputResult.self))
+    #expect(pending.completed == false)
+
+    // Once the daemon shows the run, the output comes from the daemon only.
+    try server.send(IPC.Request(id: "r2", method: .terminalSendInput, params: try Self.captureParams(pane)))
+    let second = try await server.awaitResponse()
+    let done = try #require(try second.result?.decoded(as: TerminalHandlers.SendInputResult.self))
+    #expect(done.completed == true)
+    let rows = done.output?.split(separator: "\n").map(String.init) ?? []
+    #expect(rows.contains("ok"))
+    #expect(!rows.contains("A") && !rows.contains("B"))
+  }
+
+  /// An attached local pane whose daemon screen cannot be read (a read that
+  /// times out while another request or the UI attaches it) may be
+  /// replaying, so the surface does not stand in: nothing is sent (#444).
+  @Test
+  func sendWithCaptureOnAPaneWithADaemonFailsBeforeSendingWhenItCannotBeRead() async throws {
+    let sink = FakeSink()
+    let pane = PaneID()
+    sink.registered.insert(pane.raw)
+    let rowsA = Array(repeating: "A", count: 20).joined(separator: "\n")
+    sink.textScript[pane.raw] = [rowsA, rowsA + "\nB\nB"]
+    let server = Self.makeHarness(
+      sink: sink, clock: TerminalStabilityWaiterTests.VirtualClock(),
+      daemonScreen: { _ in nil },
+      paneHasDaemon: { _ in true })
+    defer { server.stop() }
+    try InMemoryIPCServerTests.sendHello(server)
+    _ = try await server.awaitResponse()
+
+    try server.send(IPC.Request(id: "dh", method: .terminalSendInput, params: try Self.captureParams(pane)))
+    let response = try await server.awaitResponse()
+
+    guard case .internal(let message) = response.error else {
+      Issue.record("expected internal, got \(String(describing: response.error))")
+      return
+    }
+    #expect(message.contains("nothing was sent"))
+    #expect(sink.delivered.isEmpty)
+  }
+
+  /// A daemon read that fails once and then recovers within the retries
+  /// keeps the daemon as the source.
+  @Test
+  func sendWithCaptureRetriesATransientDaemonReadFailure() async throws {
+    let sink = FakeSink()
+    let pane = PaneID()
+    sink.registered.insert(pane.raw)
+    sink.textScript[pane.raw] = ["surface only"]
+    let reads = CallCounter()
+    let server = Self.makeHarness(
+      sink: sink, clock: TerminalStabilityWaiterTests.VirtualClock(),
+      daemonScreen: { _ in
+        reads.value += 1
+        if reads.value == 1 { return nil }
+        return sink.delivered.isEmpty ? "old" : "old\ntrue\nok\n$ "
+      },
+      paneHasDaemon: { _ in true })
+    defer { server.stop() }
+    try InMemoryIPCServerTests.sendHello(server)
+    _ = try await server.awaitResponse()
+
+    try server.send(IPC.Request(id: "tr", method: .terminalSendInput, params: try Self.captureParams(pane)))
+    let response = try await server.awaitResponse()
+
+    #expect(response.error == nil)
+    let result = try #require(try response.result?.decoded(as: TerminalHandlers.SendInputResult.self))
+    #expect(result.completed == true)
+    let rows = result.output?.split(separator: "\n").map(String.init) ?? []
+    #expect(rows.contains("ok"))
+    #expect(!rows.contains("surface only"))
+  }
+
+  /// `--wait` on a pane this call attached needs the daemon screen as well:
+  /// without it, nothing is sent.
+  @Test
+  func sendWithWaitAfterAnAttachFailsBeforeSendingWhenTheDaemonCannotBeRead() async throws {
+    let sink = FakeSink()
+    let pane = PaneID()
+    sink.textScript[pane.raw] = ["A\nA"]
+    let server = Self.makeHarness(
+      sink: sink, clock: TerminalStabilityWaiterTests.VirtualClock(),
+      attachDetached: { paneID in
+        sink.registered.insert(paneID.raw)
+        return true
+      },
+      daemonScreen: { _ in nil })
+    defer { server.stop() }
+    try InMemoryIPCServerTests.sendHello(server)
+    _ = try await server.awaitResponse()
+
+    let params = try JSONValue.encoded(
+      TerminalHandlers.SendInputParams(
+        paneID: pane, text: "true\n",
+        wait: TerminalHandlers.SendWaitParams(timeoutMillis: 2000, stableMillis: 50, graceMillis: 50)))
+    try server.send(IPC.Request(id: "wn", method: .terminalSendInput, params: params))
+    let response = try await server.awaitResponse()
+
+    guard case .internal(let message) = response.error else {
+      Issue.record("expected internal, got \(String(describing: response.error))")
+      return
+    }
+    #expect(message.contains("nothing was sent"))
+    #expect(sink.delivered.isEmpty)
   }
 
   @Test
@@ -589,7 +753,8 @@ struct TerminalHandlersTests {
     clock: StabilityClock = SystemStabilityClock(),
     catalog seed: Catalog? = nil,
     attachDetached: @escaping @MainActor (PaneID) async -> Bool = { _ in false },
-    daemonScreen: @escaping @MainActor (PaneID) async -> String? = { _ in nil }
+    daemonScreen: @escaping @MainActor (PaneID) async -> String? = { _ in nil },
+    paneHasDaemon: @escaping @MainActor (PaneID) -> Bool = { _ in false }
   ) -> InMemoryIPCServer {
     let systemHandlers = SystemHandlers(
       versions: .init(server: "0.4.0", appBundle: "0.4.0+test")
@@ -604,7 +769,7 @@ struct TerminalHandlersTests {
     let hierarchyHandlers = HierarchyHandlers(manager: hierarchy)
     let terminalHandlers = TerminalHandlers(
       sink: sink, catalog: { hierarchy.catalog }, clock: clock, attachDetached: attachDetached,
-      daemonScreen: daemonScreen)
+      daemonScreen: daemonScreen, paneHasDaemon: paneHasDaemon)
     let router = MethodRouter(
       systemHandlers: systemHandlers,
       hierarchyHandlers: hierarchyHandlers,
@@ -641,6 +806,8 @@ final class FakeSink: TerminalHandlers.InputSink, @unchecked Sendable {
   private(set) var keys: [(paneID: UUID, key: IPC.TerminalNamedKey)] = []
   private(set) var rawBytes: [(paneID: UUID, bytes: [UInt8])] = []
   var textByPane: [UUID: String] = [:]
+  /// Panes whose `readText` returns nil: the surface cannot be read.
+  var unreadable: Set<UUID> = []
   /// A sequence of successive `readText` returns per pane — models output
   /// that changes across polls then holds steady. Clamps to the last
   /// element once exhausted. Takes precedence over `textByPane`.
@@ -682,7 +849,7 @@ final class FakeSink: TerminalHandlers.InputSink, @unchecked Sendable {
   func readText(paneID: PaneID, extent: TerminalHandlers.ReadExtent) -> String? {
     lock.lock()
     defer { lock.unlock() }
-    guard registered.contains(paneID.raw) else { return nil }
+    guard registered.contains(paneID.raw), !unreadable.contains(paneID.raw) else { return nil }
     if let script = textScript[paneID.raw], !script.isEmpty {
       let cursor = scriptCursor[paneID.raw] ?? 0
       scriptCursor[paneID.raw] = cursor + 1

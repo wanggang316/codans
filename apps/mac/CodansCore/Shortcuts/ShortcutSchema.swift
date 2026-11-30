@@ -159,14 +159,14 @@ extension ShortcutSchema {
       title: "Archive Worktree",
       category: .projectAndWorktree,
       scope: .configurable,
-      defaultBinding: .init(keyCode: KeyCode.delete, modifiers: .command)
+      defaultBinding: .init(keyCode: KeyCode.delete, modifiers: [.command, .control])
     ),
     .init(
       id: .deleteCurrentWorktree,
       title: "Delete Worktree",
       category: .projectAndWorktree,
       scope: .configurable,
-      defaultBinding: .init(keyCode: KeyCode.delete, modifiers: [.command, .shift])
+      defaultBinding: .init(keyCode: KeyCode.delete, modifiers: [.command, .control, .shift])
     ),
     .init(
       id: .showArchivedWorktrees,
@@ -181,6 +181,13 @@ extension ShortcutSchema {
       category: .projectAndWorktree,
       scope: .configurable,
       defaultBinding: .init(keyCode: KeyCode.ansiC, modifiers: [.command, .shift])
+    ),
+    .init(
+      id: .toggleCurrentWorktreePinned,
+      title: "Pin / Unpin Worktree",
+      category: .projectAndWorktree,
+      scope: .configurable,
+      defaultBinding: .init(keyCode: KeyCode.ansiP, modifiers: [.command, .option])
     ),
     .init(
       id: .revealCurrentWorktreeInSidebar,

@@ -147,10 +147,20 @@ Two pure, stateless SSH command builders (fully unit-tested, no side effects):
     master, so every path that can create one carries them).
   - `backgroundProbeOptions` (`BatchMode`, `ConnectTimeout=10`) for git probes;
     `interactiveOptions` (`ConnectTimeout=30`) for the terminal.
+  - `sharedMasterGuard(host,…)` — a POSIX `sh` fragment that runs before
+    an ssh line uses a master: if `ssh -O check` finds no master, it creates
+    one with a no-op `true` while it holds a `lockf` lock at
+    `<ControlPath>.lock`.
+  - `sharedMasterLine(host,…)` — the POSIX `sh` statement that runs every ssh
+    line over one of `masterSlotCount` (4) shared masters per host
+    (`masterControlPaths`: `codans-%C`, `codans-%C-1`, …). See Connection
+    reuse below.
   - `invocation(host,executable,arguments,workingDirectory,…)` → argv for
-    `Process`/`CommandRunner` (one remote-shell quoting level).
+    `Process`/`CommandRunner` (one remote-shell quoting level): `/bin/sh -c`
+    runs `sharedMasterLine` with the ssh argv as `$@`.
   - `commandLine(host,remoteCommand,…)` → a single string for libghostty's
-    `/bin/sh -c` surface command (two quoting levels).
+    `/bin/sh -c` surface command (two quoting levels), built by
+    `sharedMasterLine`.
   - `loginShellWrapped` runs the remote command under `exec "$SHELL" -l -c …`
     so a macOS host's Homebrew-augmented PATH is restored.
 
@@ -162,9 +172,38 @@ Two pure, stateless SSH command builders (fully unit-tested, no side effects):
     connection-error code) with capped exponential backoff; every other exit
     passes through and closes the surface like a local shell exit. Ctrl-C during
     the backoff is the escape hatch.
+  - After every ssh line returns, before any notice, the loop resets the
+    terminal modes a dropped remote program cannot turn off (mouse tracking
+    and encodings, focus reporting, bracketed paste, synchronized output, the
+    alternate screen, cursor and keypad modes, kitty keyboard, modifyOtherKeys,
+    SGR). Without it the fresh shell echoes mouse reports as typed input. It
+    is a targeted reset, not RIS, so the output and the notices stay. A
+    re-attached host `zmx` session replays the modes its program still holds.
   - With a host-side `zmx`, the worktree shell runs inside `zmx attach
     <codans-paneUUID>` so remote work survives disconnects; otherwise it falls
     back to a plain login shell in the worktree.
+  - On a macOS host, an SSH session cannot read the login keychain (git's
+    `osxkeychain` helper fails with -25308; `gh` and `claude` lose their
+    tokens). When the keychain is locked for the SSH session and the host
+    session does not exist yet, the connect script creates it from a
+    `launchctl submit` job, so the daemon and its shell run in the user's
+    GUI login session, which has the unlocked keychain. The job runs a
+    throwaway `zmx attach` on a terminal from `script`; the script removes
+    the job when the session is listed, and the daemon stays. Only `attach`
+    and `list --short` are used, so any `zmx` release works. This needs
+    host-side `zmx` and a console login on the host (checked with
+    `launchctl print gui/<uid>`); otherwise the shell starts under sshd and
+    prints a locked-keychain notice.
+  - Consequences of the GUI-session shell:
+    - A keychain item whose access list does not trust the calling binary
+      shows its permission dialog on the host's display, not in the pane.
+      The command waits until someone answers it at the host. Under sshd the
+      same read fails at once with -25308.
+    - The remote pane reads the user's keychain items without the login
+      password. This gives no new capability, because any SSH login of that
+      user can run `launchctl submit` itself, but codans now does it by
+      default. To keep the SSH-session boundary, do not install `zmx` on the
+      host.
 
 Git-over-SSH runs through `RemoteGitService` (built on `SSHCommand.invocation` +
 `FoundationCommandRunner`): `discoverGitRoot`, `listWorktrees` (porcelain),
@@ -175,6 +214,16 @@ path-vs-unreachable failure classification. `GitWorktreeClient.makeLive` takes
 the same `remoteHostResolver` seam, so the worktree-management surface
 (listing, create-sheet options, removal, prune) routes per call exactly like
 `LiveGitService` does for status.
+
+Both live clients (`GitServiceClient.liveValue`, `GitWorktreeClient.liveValue`)
+take their resolver from one source, `GitRemoteRoute.shared`, which app
+bring-up binds to the catalog. So every reader gets the routed transport: the
+main window store, the Settings window store, and a view that reads the
+dependency directly (the Project Settings "Base ref" picker). The local
+runners (`FoundationCommandRunner`, the streaming `wt` runner) refuse a
+non-file working directory with `.spawnFailed`: a Host-form location that is
+not resolved gives an error, not an `NSInvalidArgumentException` from
+`Process`.
 
 A reconciler sweep (launch, window focus, Refresh All) keeps a failed Project
 `.failed` while it checks it again; only a request for one Project (Retry, a
@@ -311,6 +360,31 @@ whenever one is installed; the header button hides when none is.
   interactive terminal allows a first-connect prompt (no BatchMode).
 - **Connection reuse.** A shared `ControlMaster` multiplexes N git probes plus
   the terminal onto one connection — one auth per host, no per-call handshake.
+  `ControlMaster=auto` alone does not coordinate the creation of the master:
+  when none listens (it ended, or a killed one left a socket that ssh unlinks
+  as stale), every line that starts in that window connects and authenticates
+  on its own, the first one takes the `ControlPath`, and each other one prints
+  `ControlSocket … already exists, disabling multiplexing` and keeps a private
+  connection (a terminal keeps it for the whole session). This occurs on each
+  reconnect, when panes and probes start together. `sharedMasterGuard`
+  serializes the creation per `ControlPath`, so one line creates the master and
+  the others wait and then multiplex. The guard never removes a socket, so a
+  live master is never touched.
+- **Full master (sshd `MaxSessions`).** sshd caps the sessions on one
+  connection (`MaxSessions`, default 10). A master that is full refuses a new
+  session, and with `ControlMaster=auto` ssh then connects and authenticates
+  on its own and prints the same "already exists" warning. So
+  `sharedMasterLine` runs each line with `ControlMaster=no` and a sentinel
+  `ProxyCommand`: ssh runs it only when it cannot use the master, before
+  anything runs on the host. When the sentinel fires and the master is live,
+  the line moves to the next shared master (created by the guard, one auth);
+  when no master could be created, the line runs with `ControlMaster=auto` as
+  before, so auth prompts and errors stay visible. When all 4 masters are
+  full, the line uses its own connection (`ControlPath=none`, with the
+  `ServerAlive*` keepalives, because it owns its transport) and a terminal
+  prints a notice. Trade-off: each overflow master costs one auth, and a
+  probe that holds a session for a moment can make a new pane open the next
+  master instead of waiting.
 - **Testing.** `SSHCommand`, `RemoteSurfaceCommand`, and `RemoteGitService`'s
   parser/normalization are pure and unit-tested; `RemoteProjectFeature`'s
   validation paths are covered by reducer tests. The live SSH path requires a

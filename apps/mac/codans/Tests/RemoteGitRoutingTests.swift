@@ -30,7 +30,7 @@ struct RemoteGitRoutingTests {
     #expect(calls.count == 2)
     for call in calls {
       // Both the repo probe and the status read ride /usr/bin/ssh to the host…
-      #expect(call.executable.path == "/usr/bin/ssh")
+      #expect(call.arguments.contains(SSHCommand.guardShellName))
       #expect(call.arguments.contains("alice@example.com"))
       #expect(call.arguments.contains("2222"))
       // …with a *local* cwd — the remote `cd` owns the directory, and the
@@ -38,6 +38,8 @@ struct RemoteGitRoutingTests {
       #expect(call.cwd.path != "/srv/app")
       // Fail fast instead of hanging on an auth prompt.
       #expect(call.arguments.contains("BatchMode=yes"))
+      // The remote login shell sets the environment; the local ssh starts directly.
+      #expect(call.launch == .direct)
     }
     // The remote command runs bare `git` under the login shell (PATH-resolved,
     // so a Homebrew-only git still works), cd'd into the remote repo.
@@ -63,6 +65,8 @@ struct RemoteGitRoutingTests {
     let calls = await runner.calls
     #expect(calls.allSatisfy { $0.executable.path == "/usr/bin/git" })
     #expect(calls.allSatisfy { $0.cwd.path == "/tmp" })
+    // A status refresh is local: direct, no rc cost (retry only on a missing command).
+    #expect(calls.allSatisfy { $0.launch == .directThenLoginShell })
   }
 
   @Test
@@ -175,9 +179,9 @@ struct RemoteGitRoutingTests {
       _ = try? await service.status(at: server.gitURL("/srv/app"))
       let calls = await runner.calls
       #expect(calls.count == 4)
-      #expect(calls.prefix(2).allSatisfy { $0.executable.path != "/usr/bin/ssh" })
+      #expect(calls.prefix(2).allSatisfy { !$0.arguments.contains(SSHCommand.guardShellName) })
       #expect(calls.prefix(2).allSatisfy { $0.cwd.path == "/srv/app" })
-      #expect(calls.suffix(2).allSatisfy { $0.executable.path == "/usr/bin/ssh" })
+      #expect(calls.suffix(2).allSatisfy { $0.arguments.contains(SSHCommand.guardShellName) })
       #expect(calls.suffix(2).allSatisfy { $0.arguments.last?.contains("/srv/app") == true })
     }
   }

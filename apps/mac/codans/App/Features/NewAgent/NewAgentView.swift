@@ -16,6 +16,7 @@ struct NewAgentView: View {
   @FocusState private var focus: Field?
   @State private var showsFilePicker = false
   @State private var promptSelection = ComposerSelection()
+  @State private var skillCompletion = ComposerSkillCompletion()
 
   private enum Field: Hashable {
     case branchName
@@ -52,6 +53,12 @@ struct NewAgentView: View {
     // Settings edits and CLI installs change what the agent menu offers;
     // the profile list doubles as the task identity.
     .task(id: profiles) { store.send(.agentProfilesChanged(profiles)) }
+    .onChange(of: store.skillLocation, initial: true) { _, location in
+      skillCompletion.location = location
+    }
+    .onChange(of: store.skills, initial: true) { _, skills in
+      skillCompletion.skills = skills
+    }
     .onExitCommand { store.send(.cancelTapped) }
     .composerFilePicker(isPresented: $showsFilePicker) { urls in
       promptSelection.insertPaths(urls, into: store.prompt) { store.send(.filesSelected(urls, selection: $0)) }
@@ -105,18 +112,25 @@ struct NewAgentView: View {
   /// A selector drawn as its title and a chevron, with no bezel — the same
   /// borderless menu as the agent menu beside the send button. The inline
   /// picker gives the rows their checkmarks.
+  ///
+  /// The accessibility label goes on the menu's label content, not on the
+  /// `Menu`: AppKit takes the menu button's AX title from the label content
+  /// on every update, so a label on the `Menu` gives way to the visible
+  /// title (and the symbol's description) after a selection. The selection
+  /// is the value, on the `Menu`.
   private func selectorMenu<Content: View>(
-    _ title: String, systemImage: String, accessibilityLabel: String,
+    _ title: String, systemImage: String, accessibilityLabel: String, accessibilityValue: String? = nil,
     @ViewBuilder content: () -> Content
   ) -> some View {
     Menu {
       content()
     } label: {
       Label(title, systemImage: systemImage)
+        .accessibilityLabel(accessibilityLabel)
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
-    .accessibilityLabel(accessibilityLabel)
+    .accessibilityValue(accessibilityValue ?? "")
   }
 
   @ViewBuilder
@@ -148,27 +162,41 @@ struct NewAgentView: View {
       }
     } else {
       let selected = store.selectedProject
-      selectorMenu(
-        selected?.name ?? "Project",
-        systemImage: selected?.symbol ?? ProjectIconView.folderSymbol,
-        accessibilityLabel: "Project"
-      ) {
-        Picker(
-          "Project",
-          selection: Binding(
-            get: { store.projectID },
-            set: { if let id = $0 { store.send(.projectSelected(id)) } }
-          )
-        ) {
-          ForEach(store.projects) { project in
-            Label(project.name, systemImage: project.symbol)
-              .tag(ProjectID?.some(project.id))
-          }
+      Menu {
+        projectPicker
+      } label: {
+        Label {
+          Text(selected?.name ?? "Project")
+        } icon: {
+          Image(nsImage: ProjectMenuRowLabel.icon(selected))
+            .accessibilityHidden(true)
         }
-        .pickerStyle(.inline)
-        .labelsHidden()
+        // On the label content, not the `Menu`: see `selectorMenu`.
+        .accessibilityLabel("Project")
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .accessibilityValue(selected?.name ?? "")
+    }
+  }
+
+  /// Recent, then the project groups. A project in Recent is in its group
+  /// too; both rows carry its tag, so both select it and both show checked.
+  private var projectPicker: some View {
+    Picker(
+      "Project",
+      selection: Binding(
+        get: { store.projectID },
+        set: { if let id = $0 { store.send(.projectSelected(id)) } }
+      )
+    ) {
+      ProjectMenuContent(menu: store.projectMenu) { project, marksRemote in
+        ProjectMenuRowLabel(project: project, marksRemote: marksRemote)
+          .tag(ProjectID?.some(project.id))
       }
     }
+    .pickerStyle(.inline)
+    .labelsHidden()
   }
 
   /// "New Worktree", then the project's local and remote branches.
@@ -183,7 +211,7 @@ struct NewAgentView: View {
       title = ref
       symbol = "point.3.connected.trianglepath.dotted"
     }
-    return selectorMenu(title, systemImage: symbol, accessibilityLabel: "Worktree") {
+    return selectorMenu(title, systemImage: symbol, accessibilityLabel: "Worktree", accessibilityValue: title) {
       Picker(
         "Worktree",
         selection: Binding(
@@ -252,6 +280,9 @@ struct NewAgentView: View {
         editor
         HStack(spacing: 8) {
           ComposerFilePickerButton { showsFilePicker = true }
+          ComposerSkillsButton(unavailableReason: store.skillsUnavailableReason) {
+            insertSkillPrefix()
+          }
           Spacer()
           agentMenu
           sendButton
@@ -273,38 +304,39 @@ struct NewAgentView: View {
     }
   }
 
+  /// Puts the agent's call prefix at the caret and gives the editor focus,
+  /// so the skill list opens as if the user typed the prefix.
+  private func insertSkillPrefix() {
+    let location = store.skillLocation
+    guard let prefix = location.invocationStyle.prefix else { return }
+    promptSelection.insertSkillPrefix(
+      prefix, position: location.invocationPosition, into: store.prompt
+    ) { store.send(.skillsButtonTapped(selection: $0)) }
+    focus = .prompt
+  }
+
   private var editor: some View {
-    ComposerTextEditor(text: $store.prompt.sending(\.promptChanged), selection: promptSelection)
-      .font(.body)
-      .scrollContentBackground(.hidden)
-      .focusEffectDisabled()
-      .frame(height: Self.editorHeight)
-      .overlay(alignment: .topLeading) {
-        if store.prompt.isEmpty {
-          // `TextEditor` has no placeholder of its own; this sits where the
-          // first line of text will, matching the text container's inset.
-          Text("What should the agent do? (⇧↩ for a new line)")
-            .foregroundStyle(.tertiary)
-            .padding(.leading, 5)
-            .allowsHitTesting(false)
-        }
-      }
-      .focused($focus, equals: .prompt)
-      .onKeyPress(.return, phases: .down) { press in
-        // Return sends; ⇧Return and ⌥Return break a line, as in the
-        // Command Queue composer.
-        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-          return .ignored
-        }
-        if store.canSend { store.send(.sendTapped) }
-        return .handled
-      }
-      .onKeyPress(.escape) {
-        // `NSTextView` would spend Escape on word completion.
-        store.send(.cancelTapped)
-        return .handled
-      }
-      .accessibilityLabel("Prompt")
+    ComposerTextEditor(
+      text: $store.prompt.sending(\.promptChanged),
+      selection: promptSelection,
+      placeholder: "What should the agent do? (⇧↩ for a new line)"
+    )
+    .font(.body)
+    .scrollContentBackground(.hidden)
+    .focusEffectDisabled()
+    .frame(height: Self.editorHeight)
+    .focused($focus, equals: .prompt)
+    // Owns Return and Escape too, so an open skill list gets them before
+    // they send or close the dialog. ⇧Return and ⌥Return break a line, as
+    // in the Command Queue composer; during composition the keys belong to
+    // the input method.
+    .composerSkillCompletion(
+      skillCompletion, text: store.prompt, selection: promptSelection,
+      onInsert: { store.send(.promptChanged($0)) },
+      onSubmit: { if store.canSend { store.send(.sendTapped) } },
+      onCancel: { store.send(.cancelTapped) }
+    )
+    .accessibilityLabel("Prompt")
   }
 
   /// The agent to send to, as the small borderless menu a chat composer
@@ -336,24 +368,26 @@ struct NewAgentView: View {
       }
       Button("Manage Agents…") { store.send(.manageAgentsTapped) }
     } label: {
-      if let agent = store.selectedAgent {
-        Label {
-          Text(agent.displayName)
-        } icon: {
-          AgentMenuIcon.image(for: agent.icon)
+      Group {
+        if let agent = store.selectedAgent {
+          Label {
+            Text(agent.displayName)
+          } icon: {
+            AgentMenuIcon.image(for: agent.icon)
+          }
+        } else {
+          Text("No Agent")
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      } else {
-        Text("No Agent")
-          .font(.callout)
-          .foregroundStyle(.secondary)
       }
+      .font(.callout)
+      .foregroundStyle(.secondary)
+      // On the label content, not the `Menu`: see `selectorMenu`.
+      .accessibilityLabel("Agent")
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
     .help("Agent")
-    .accessibilityLabel("Agent")
+    .accessibilityValue(store.selectedAgent?.displayName ?? "")
   }
 
   private var sendButton: some View {

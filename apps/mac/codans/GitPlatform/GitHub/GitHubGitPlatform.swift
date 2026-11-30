@@ -52,7 +52,8 @@ nonisolated struct GitHubGitPlatform: GitPlatform {
       // resolution is not affected by whatever the current directory happens to be.
       cwd: Self.homeDirectory,
       timeout: timeout,
-      maxOutputBytes: maxOutputBytes
+      maxOutputBytes: maxOutputBytes,
+      launch: .loginShell
     )
     switch outcome {
     case .exited(let code, let stdout, _, _) where cmd.expectedExitCodes.contains(code):
@@ -84,7 +85,8 @@ nonisolated struct GitHubGitPlatform: GitPlatform {
       env: Self.makeEnv(),
       cwd: Self.homeDirectory,
       timeout: timeout,
-      maxOutputBytes: maxOutputBytes
+      maxOutputBytes: maxOutputBytes,
+      launch: .loginShell
     )
     guard case .exited(let code, let stdout, _, _) = outcome, cmd.expectedExitCodes.contains(code)
     else { return [] }
@@ -225,7 +227,8 @@ nonisolated struct GitHubGitPlatform: GitPlatform {
       env: Self.makeEnv(),
       cwd: Self.homeDirectory,
       timeout: timeout,
-      maxOutputBytes: chunkMaxBytes
+      maxOutputBytes: chunkMaxBytes,
+      launch: .loginShell
     )
     switch outcome {
     case .exited(let code, let stdout, let stderr, let overflow):
@@ -273,7 +276,8 @@ nonisolated struct GitHubGitPlatform: GitPlatform {
       env: Self.makeEnv(),
       cwd: Self.homeDirectory,
       timeout: timeout,
-      maxOutputBytes: maxOutputBytes
+      maxOutputBytes: maxOutputBytes,
+      launch: .loginShell
     )
     switch outcome {
     case .exited(let code, let stdout, let stderr, let overflow):
@@ -409,4 +413,11 @@ nonisolated struct GitHubGitPlatform: GitPlatform {
       .first
       .map(String.init) ?? text
   }
+}
+
+extension CLIExecutableResolver {
+  /// Looks up `gh` with the environment `gh` itself runs with, so the login shell sees
+  /// the same rc inputs (`HOME`, `XDG_CONFIG_HOME`) and builds the same `PATH`.
+  static let gh = CLIExecutableResolver(
+    prober: livePathProbe(command: "gh", launchEnvironment: { GitHubGitPlatform.makeEnv() }))
 }

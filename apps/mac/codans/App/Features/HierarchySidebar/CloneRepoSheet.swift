@@ -3,7 +3,10 @@ import SwiftUI
 
 /// SwiftUI sheet for `CloneRepoFeature`, on the shared `FormSheet` frame:
 /// a remote-URL row and a local-path row with a folder picker, the clone
-/// error in the section footer, and "Cloning…" in the bottom bar.
+/// error in the section footer (git's raw output under a classified
+/// message), and "Cloning…" in the bottom bar. Cancel stays enabled while
+/// cloning: it stops the clone, and the sheet shows "Cancelling…" until the
+/// clone has cleaned up.
 struct CloneRepoSheet: View {
   @Bindable var store: StoreOf<CloneRepoFeature>
 
@@ -12,7 +15,7 @@ struct CloneRepoSheet: View {
       "Clone Repository",
       primaryTitle: "Clone",
       canSubmit: canClone,
-      canCancel: !store.isCloning,
+      canCancel: !store.isCancelling,
       onCancel: { store.send(.cancelButtonTapped) },
       onSubmit: { store.send(.cloneButtonTapped) },
       content: {
@@ -44,24 +47,42 @@ struct CloneRepoSheet: View {
           }
         } footer: {
           if let error = store.errorMessage {
-            Text(error)
-              .foregroundStyle(.red)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+              Text(Self.attributed(error, markdown: store.errorDetail != nil))
+                .foregroundStyle(.red)
+              if let detail = store.errorDetail {
+                Text(detail)
+                  .font(.caption.monospaced())
+                  .foregroundStyle(.secondary)
+              }
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
-        .disabled(store.isCloning)
+        .disabled(store.isCloning || store.isCancelling)
       },
       status: {
         if store.isCloning {
           FormSheetProgress(text: "Cloning…")
+        } else if store.isCancelling {
+          FormSheetProgress(text: "Cancelling…")
         }
       },
     )
   }
 
+  /// A classified failure marks its commands with Markdown code spans. Raw
+  /// git output is not Markdown: a path with `_` or `*` would lose characters.
+  private static func attributed(_ text: String, markdown: Bool) -> AttributedString {
+    guard markdown, let parsed = try? AttributedString(markdown: text) else {
+      return AttributedString(text)
+    }
+    return parsed
+  }
+
   private var canClone: Bool {
-    !store.isCloning
+    !store.isCloning && !store.isCancelling
       && !store.remoteURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && !store.localPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }

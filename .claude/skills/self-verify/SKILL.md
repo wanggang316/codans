@@ -65,10 +65,27 @@ sv_launch                        # private paths; refuses a busy socket; checks 
 
 Source the helpers again in every new shell. In a scenario script, add `trap sv_cleanup EXIT` right after
 `sv_launch`, and do not pipe the script into `head`: SIGPIPE ends it before cleanup and leaves the instance
-running. Defaults: `SELF_VERIFY_DIR` under `$TMPDIR`, socket
-`/tmp/cdv-sv-<uid>.sock`, cache `/tmp/cdv-sv-cache-<uid>`. Socket and cache paths stay short: zmx puts one
-socket per pane in the cache dir and AF_UNIX paths are capped at 104 bytes. Override the variables before sourcing
-to run two instances.
+running.
+
+Default paths are private to the session, so parallel sessions in the same or different worktrees each run their
+own instance, and one session's `sv_cleanup` never touches another session's files or processes:
+`SELF_VERIFY_DIR` is `$TMPDIR/codans-self-verify-<uid>-<token>`, the socket is `/tmp/cdv-sv-<uid>-<token>.sock`,
+and the cache is `/tmp/cdv-sv-cache-<uid>-<token>`. The token is a hash of the worktree root and the session id:
+`SELF_VERIFY_SESSION` if set, else `CLAUDE_CODE_SESSION_ID`, else the session's anchor process. The anchor is the
+nearest ancestor that is not a shell or a command wrapper (`env`, `nohup`, `make`, ...), taken as PID plus start
+time: the agent process for an agent (each Bash call is a child shell of it), the terminal's `login` for a person.
+So every shell and script of one session sources the helpers to the same paths, and two sessions never do, with no
+setup. Terminal and pane ids (`TERM_SESSION_ID`, `CODANS_PANE_ID`) are not used: every agent that an engine starts
+from one pane inherits them. Set `SELF_VERIFY_SESSION` when steps of one session run under different anchors, for
+example a step detached to launchd. Socket and cache paths stay short: zmx puts one socket per pane in the cache
+dir and AF_UNIX paths are capped at 104 bytes. Explicit `SELF_VERIFY_DIR`, `SELF_VERIFY_SOCKET`, and
+`SELF_VERIFY_CACHE` override the defaults; set them before sourcing.
+
+The helpers launch the Debug `Codans.app` of the worktree you source them in. `sv_app` asks
+`xcodebuild -showBuildSettings` (Debug, scheme `Codans`) for the app path from `git rev-parse --show-toplevel`, and
+caches the worktree root and the app path in `$SELF_VERIFY_DIR/app-path`. It reuses the cache only for the same
+worktree root and only while the app exists, so worktrees that share an explicit `SELF_VERIFY_DIR` each launch their
+own build. Set `SELF_VERIFY_APP` to launch a different bundle; it skips resolution and the cache.
 
 `sv_launch` records the front app and gives focus back if the instance took it. It snapshots the shared
 `com.gumpw.codans` defaults domain; `sv_cleanup` restores only the keys that changed.
@@ -80,7 +97,7 @@ Use the smallest surface that can prove the assertion:
 1. `codans_debug`: projects, worktrees, tabs, panes, terminal input and output, agent state. It is the Debug
    bundle's `codans-dev` on the private socket, with the calling pane's context removed. Read
    `skills/codans-cli/SKILL.md` before you write commands; it owns flags, JSON fields, and exit codes.
-2. Semantic AX (`sv_tree`, `sv_find`, `sv_press`, ...): native UI labels, values, selection, popovers, menus,
+2. Semantic AX (`sv_tree`, `sv_find`, `sv_press`, `sv_action`, ...): native UI labels, values, selection, popovers, menus,
    Settings. Read [references/ui.md](references/ui.md) before a UI scenario.
 3. Guarded physical input (`sv_click`, `sv_hover`): only for tap gestures and hover-revealed controls.
 4. Window screenshot (`sv_screenshot`): only for geometry, clipping, or visual hierarchy.
@@ -127,6 +144,25 @@ and other apps cannot leak into it. Review the image only for the declared visua
 The app log is `$SELF_VERIFY_DIR/app.log` (stdout and stderr only). For unified logs use `/usr/bin/log` (the shell
 `log` is a function) with a predicate on a marker specific to the change. Default-level messages are not
 persisted, so use `log stream` during the action, not `log show` after it.
+
+## Crash Check
+
+A UI step that returns, or an AX walk that prints a complete tree, does not prove that the instance did not crash:
+the app can crash a moment later. Bracket any step that can crash (an AX walk, a new pane, a Settings screen):
+
+```bash
+sv_crash_mark                    # records the instance PID and the existing Codans-*.ips reports
+sv_tree --window Settings >"$SELF_VERIFY_DIR/tree.txt"
+sv_crash_check                   # waits 3 s, then exits 1 when the instance is gone or a new report names its PID
+```
+
+On failure, `sv_crash_check` prints the new report path from `~/Library/Logs/DiagnosticReports`, the exception,
+and the top crashed-thread frames to stderr. When the instance is gone, it waits for ReportCrash up to 15 s more;
+"no new Codans-*.ips report" then means it died without a report (for example SIGKILL). Release, dev, and test
+instances all write `Codans-*.ips`, so reports from before the mark and reports of other PIDs do not count.
+Settings: `SELF_VERIFY_CRASH_SETTLE` (seconds before the check, default 3), `SELF_VERIFY_CRASH_WAIT` (default 15),
+`SELF_VERIFY_CRASH_FRAMES` (default 15), `SELF_VERIFY_CRASH_DIR` (report dir). Call `sv_crash_mark` again before
+the next step: a check compares with the last mark.
 
 ## Cleanup
 

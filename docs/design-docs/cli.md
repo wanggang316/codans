@@ -146,7 +146,7 @@
 | `codans worktree rename ID NAME` | `hierarchy.renameWorktree` | `HierarchyManager.renameWorktree` | `ID`，`NAME`（仅侧栏标签，路径/分支不变；空白拒绝），`[--project P]` |
 | `codans worktree prune` | `hierarchy.pruneWorktrees` | `GitWorktreeClient.pruneWorktrees` → `HierarchyClient.reconcileDiscoveredWorktrees` | `[--project P]`；回带 `{projectID, pruned}`。文件夹项目 → `invalidParams`，远端项目 → `unsupported` |
 | `codans worktree new BRANCH` | `hierarchy.createWorktree` | `HierarchyHandlers.createWorktree` → `GitWorktreeClient.createWorktreeStream` + `HierarchyManager.createWorktree` | `BRANCH`，`[--project P] [--path PATH] [--name NAME] [--base REF] [--reuse-existing] [--profile NAME\|ID] [--agent TOKEN]` |
-| `codans worktree switch ID` | `hierarchy.activateWorktree` | `HierarchyManager.selectWorktree` | `ID` |
+| `codans worktree switch ID` | `hierarchy.activateWorktree` | `HierarchyManager.selectWorktree` | `ID`；未知 ID 返回 not-found，已归档的 Worktree 返回 `conflict`，选中不变 |
 | `codans worktree rm [ID]` | `hierarchy.removeWorktree` | `HierarchyManager.removeWorktree`；`--delete` → `HierarchyClient.removeWorktreeWithGit` | `ID`，或 `--by-path PATH [--all]`（按规范化路径删一/多行），`[--project P] [--delete]`。不带 `--delete` 只删 catalog 行（真实 git worktree 会被下一次 reconcile 收回）；`--delete` 走侧栏 Remove Worktree 同一条路径（拆 surface → relocate-then-prune → 按 Settings 删分支），响应 `{id, deleted, warning?}`。workspace 的任何行（组行、引用行、成员行）及其在来源项目下的镜像行 → `conflict`，改用 `workspace drop` / `workspace group delete` |
 
 `--path` 缺省由服务端解析：展开 project 配置的 worktrees 目录并附加分支名；响应回带解析后的绝对路径。目标路径**不存在**且项目是本地 git 项目时，服务端先经 New Worktree sheet 同一条 `wt sw` 流水线把 worktree 造出来（分支不存在则从 `--base` / 项目 pinned base ref / 默认远程分支 / `HEAD` 新建，存在则直接 checkout；项目的 copy / fetch / setup 设置生效；`wt sw --path` 让分支名与目录名解耦），再入 catalog；路径已存在则原样登记（收编外部创建的 worktree）；远端项目与无 git root 的文件夹项目保持只写 catalog。响应回带 `created`。`--reuse-existing`：若同规范化路径的 worktree 已存在，返回其 id 而非以 conflict 失败（名字冲突仍失败）。git 失败按"调用方该怎么办"映射：非法分支名 / 未知 ref → `invalidParams`，分支已存在 / 未提交改动 / 锁 → `conflict`，其它 → `internal` 附 stderr。
@@ -182,7 +182,7 @@
 | `codans tab list` | `hierarchy.listTabs` | `HierarchyHandlers.listTabs` | `[--project P] [--worktree W]` |
 | `codans tab new [NAME]` | `hierarchy.createTab` | `HierarchyManager.createTab` | `[NAME]`，`[--project P] [--worktree W]` |
 | `codans tab show [ID]` | `hierarchy.describeTab` | `HierarchyHandlers.describeTab` | `[ID]`；回带 `{id, handle, projectID, worktreeID, title, name, isSelected, focusedPaneID, paneIDs}`（`title` = 用户名或最近的 live 标题） |
-| `codans tab switch ID` | `hierarchy.activateTab` | `HierarchyManager.selectTab` | `ID` |
+| `codans tab switch ID` | `hierarchy.activateTab` | `HierarchyManager.activateTab` | `ID`；未知 ID 返回 not-found，Tab 所在 Worktree 已归档时返回 `conflict`，选中不变 |
 | `codans tab rename ID [NAME]` | `hierarchy.renameTab` | `HierarchyManager.renameTab` | `ID`，`[NAME]`（缺省或空串 → 清除用户标题，回到 shell 的 live 标题），`[--project P] [--worktree W]` |
 | `codans tab close ID` | `hierarchy.closeTab` | `HierarchyManager.closeTab` | `ID`，`[--project P] [--worktree W]` |
 
@@ -198,7 +198,7 @@
 | `codans pane new [CMD…]` | `hierarchy.openPane` | `HierarchyManager.openPane` | `[CMD…]`（省略则默认登录 shell），`[--project P] [--worktree W] [--tab T] [--cwd PATH] [--label TAG…]` |
 | `codans pane split [PANE]` | `hierarchy.splitPane` | `HierarchyManager.splitPane` | `[PANE]`（锚点，唯一的位置参数，默认 `current`），`[--direction right\|left\|up\|down]`（默认 right），`[--cwd PATH]`（默认锚点 pane 的 live 目录，不是 `$PWD`），`[--label TAG…]`，`[--command CMD]`。与键盘分屏同一条路径，新 pane 带项目环境；回带 `{id, anchor, direction}` |
 | `codans pane show [PANE]` | `hierarchy.describePane` | `HierarchyHandlers.describePane` | `[PANE]`；回带 `{id, handle, projectID, worktreeID, tabID, workingDirectory（live 优先）, initialCommand, labels, agent, agentSessionID, isLive, isFocused}`。读 catalog；`pane info` 才是问守护 |
-| `codans pane focus PANE` | `hierarchy.focusPane` | `HierarchyManager.focusPane` | `PANE`（UUID/`@label`/`current`） |
+| `codans pane focus PANE` | `hierarchy.focusPane` | `HierarchyManager.focusPane` | `PANE`（UUID/`@label`/`current`）；Pane 所在 Worktree 已归档时返回错误 |
 | `codans pane resize PANE DIR` | `hierarchy.resizePane` | `HierarchyManager.resizePane` | `PANE`，`DIR`（`left`/`right` 动最近的竖分隔线，`up`/`down` 动横的），`[--amount PX]`（像素，默认 40，manager 按 400px/ratio 换算）。该方向没有分隔线则无操作 |
 | `codans pane close PANE` | `pane.close` | zmx 守护 `.kill` + sessions 收割 | `PANE`；杀掉 pane 的 zmx 守护并丢弃持久 session 项。与 UI 的 X 按钮（detach 以便日后 attach 复活）不同 |
 | `codans pane label PANE TAG…` | `hierarchy.setPaneLabels` | `HierarchyManager.setPaneLabels` | `PANE`，`TAG…`，`[--replace]` |
@@ -218,7 +218,7 @@
 - `--stdin` 从标准输入读到 EOF。
 - `--raw <hex>` 发原始字节（如 CSI 序列）——文本路径会丢弃这些；hex 以空白分词，每个词可各自带 `0x`（`"0x15 0x0d"` 与 `"150d"` 等价，`TerminalHandlers.decodeHex`）。控制字节（ESC/Tab/BS/CR/LF/Ctrl-A..Z）作为 key event 派发以确保 PTY 真正收到，可打印字节走文本通道。`--raw` 与位置文本 / `--stdin` / `--no-enter` 互斥。
 - `--focus` 发送后聚焦目标 pane。
-- `--wait`：发送后在服务端轮询，直到 pane 的前台任务结束（`HierarchyManager.paneIsBusy`，即前台进程组轮询器的 busy 位）且屏幕在 `--stable-ms`（默认 500）内无变化；轮询器最快 500 ms 才看得到 busy，所以短命令在 1.5 s 的 grace 静默后也算完成。`--capture` 蕴含 `--wait`，并回带命令新增的屏幕行（`TerminalHandlers.capturedOutput`：去掉发送前后屏幕的公共前缀、回显的命令行、重绘的提示行；终端只暴露渲染文本而非命令边界，故为 best effort）。超过 `--wait-timeout`（默认 30 s，上限 600）→ exit 11 / `WAIT_TIMEOUT`。响应多出 `completed`、`waitedMs`、`busyObserved`、`output`。
+- `--wait`：发送后在服务端轮询，直到 pane 的前台任务结束（`HierarchyManager.paneIsBusy`，即前台进程组轮询器的 busy 位）且屏幕在 `--stable-ms`（默认 500）内无变化；轮询器最快 500 ms 才看得到 busy，所以短命令在 1.5 s 的 grace 静默后也算完成。屏幕静止本身不算完成，还要有命令已运行的证据（`TerminalHandlers.screenShowsTheSendRan`）：屏幕与发送前不同，且文本以回车结尾时，最后一个非空行不以发送的最后一行结尾。surface 可能仍在回放 daemon 屏幕（本次调用挂载的，或另一个请求、UI 刚挂载的），回放的旧行在发送后仍会落到 surface 上，不能作为证据或输出。所以只要 daemon 屏幕可读，运行证据和 `--capture` 的前后屏幕都只取 daemon 屏幕（证据只在其余条件都满足后才读）；只有 pane 没有本地 daemon（控制 socket 不存在，如没有本地 zmx 的远程 pane）且 surface 不是本次调用挂载的，才用 surface；pane 有 daemon 却读不到屏幕（重试后仍失败，例如超时），或 surface 由本次调用挂载而 daemon 读不到，`--wait` / `--capture` 返回 `INTERNAL`，不发送。负载下提示符画得慢时，终端只回显了键入行而命令尚未运行；旧逻辑此时判定完成，`--capture` 返回空输出且 exit 0（#444）。现在会继续等，等不到则 exit 11 / `WAIT_TIMEOUT`。`--capture` 读不到发送前的 surface 屏幕时返回 `INTERNAL`，不发送。`--capture` 蕴含 `--wait`，并回带命令新增的屏幕行（`TerminalHandlers.capturedOutput`：去掉发送前后屏幕的公共前缀、回显的命令行、重绘的提示行；终端只暴露渲染文本而非命令边界，故为 best effort）。超过 `--wait-timeout`（默认 30 s，上限 600）→ exit 11 / `WAIT_TIMEOUT`。响应多出 `completed`、`waitedMs`、`busyObserved`、`output`。
 
 #### `codans pane send` / `codans broadcast`
 
@@ -314,7 +314,7 @@ bundled 目录由 `scripts/embed-skills.sh` 在构建时从仓库根 `skills/` �
 ```
 
 - `schemaVersion` = `codans.cli.<命令路径>.v1`，命令路径由 `CommandPaths` 从根 `CommandConfiguration` 树推出（不含可执行名，`codans` / `codans-dev` 相同），经 task-local `Renderer.context` 传给每次渲染；`CommandRunner.run(self, globals:)` 负责设置它并把失败也渲染成信封（JSON 模式下错误走 stdout，文本模式仍是 stderr 的 `error:` / `hint:` 行）。
-- `error.code` 是 `CLIErrorCode` 的稳定字符串：每个退出码有默认码（`CLIErrorCode.default(for:)`），另有 `NO_CURRENT_CONTEXT`、`EMPTY_INPUT`、`WAIT_TIMEOUT`、`CAPTURE_UNSUPPORTED`、`PANE_NOT_LIVE` 这类退出码分不清的情形（`PANE_NOT_LIVE`，exit 3：pane 在 catalog 中但没有 daemon 在跑，`pane send` / `send-key` / `capture` / `read` / `info` 等动词无法到达；未知 id 仍是 `NOT_FOUND`。打开它会启动新 shell。daemon 在跑但没有 surface 的 pane（detached：启动时恢复、tab 尚未打开，或被闲置回收摘掉 surface）算 live：终端动词先为它挂载 surface（不新开进程、不抢焦点；从未显示过的 pane 先用占位尺寸，tab 显示时再调整），再等 surface 底部各行与 daemon 屏幕（`pane.read` 的来源）一致，最多 3 秒。这个等待只是尽力而为，让按键在回放恢复终端模式后再编码；`pane send --capture` 若由本次调用挂载 surface，前后两次都读 daemon 屏幕，不依赖回放是否完成，也绝不改用或混用 surface 文本。每次读失败重试 3 次（间隔 100 ms）；发送前的读仍失败则返回 `INTERNAL`（exit 20），消息说明什么都没发送、可重试；发送后的读仍失败也返回 `INTERNAL`，消息说明文本已发送但无法截取输出，此时不返回 `output`）；`details` 带结构化上下文（`kind`/`id`、`waitedMs`…）。
+- `error.code` 是 `CLIErrorCode` 的稳定字符串：每个退出码有默认码（`CLIErrorCode.default(for:)`），另有 `NO_CURRENT_CONTEXT`、`EMPTY_INPUT`、`WAIT_TIMEOUT`、`CAPTURE_UNSUPPORTED`、`PANE_NOT_LIVE` 这类退出码分不清的情形（`PANE_NOT_LIVE`，exit 3：pane 在 catalog 中但没有 daemon 在跑，`pane send` / `send-key` / `capture` / `read` / `info` 等动词无法到达；未知 id 仍是 `NOT_FOUND`。打开它会启动新 shell。daemon 在跑但没有 surface 的 pane（detached：启动时恢复、tab 尚未打开，或被闲置回收摘掉 surface）算 live：终端动词先为它挂载 surface（不新开进程、不抢焦点；从未显示过的 pane 先用占位尺寸，tab 显示时再调整），再等 surface 底部各行与 daemon 屏幕（`pane.read` 的来源）一致，最多 3 秒。这个等待只是尽力而为，让按键在回放恢复终端模式后再编码；`pane send --wait` / `--capture` 只要 pane 有本地 daemon，就前后都读 daemon 屏幕，不依赖回放是否完成，也绝不改用或混用 surface 文本。每次读失败重试 3 次（间隔 100 ms）；发送前的读仍失败则返回 `INTERNAL`（exit 20），消息说明什么都没发送、可重试；发送后的读仍失败也返回 `INTERNAL`，消息说明文本已发送但无法截取输出，此时不返回 `output`）；`details` 带结构化上下文（`kind`/`id`、`waitedMs`…）。
 - 形状由 `apps/mac/codans-cli/Resources/schema/cli-output.schema.json`（JSON Schema 2020-12）描述：信封 + `error` 严格，`data` 按 `schemaVersion` 绑定到各命令的定义；回归 harness 末尾用 `.claude/skills/self-verify/cli-regression/validate-json.py`（无依赖的子集校验器）校验命令的 JSON 输出。单测 `RendererEnvelopeTests` 钉住信封与退出码 → 错误码表。
 - 例外：`codans help-json` 裸打印命令树；ArgumentParser 拒绝的命令行（exit 64）打印解析器自己的文本。
 
