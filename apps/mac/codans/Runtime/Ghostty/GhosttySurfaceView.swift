@@ -198,10 +198,16 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
     lastOcclusion = nil
   }
 
+  /// The content scale, read through `convertToBacking` like the pixel size
+  /// it is paired with. During a display change (sleep and wake, a monitor
+  /// reprobe) `window.backingScaleFactor` can switch before the view's own
+  /// backing conversion does. A scale from one source and a pixel size from
+  /// the other gives libghostty a grid of twice or half the real width, and
+  /// that grid goes to the PTY: a running TUI then reflows its screen and
+  /// stays garbled after the geometry recovers.
   func backingScaleFactor() -> Double {
-    if let window { return window.backingScaleFactor }
-    if let screen = NSScreen.main { return screen.backingScaleFactor }
-    return 2.0
+    let unit = convertToBacking(NSSize(width: 1, height: 1))
+    return unit.width > 0 ? Double(unit.width) : 2.0
   }
 
   // MARK: - NSResponder

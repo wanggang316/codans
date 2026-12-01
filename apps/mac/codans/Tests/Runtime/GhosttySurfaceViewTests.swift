@@ -33,4 +33,19 @@ struct GhosttySurfaceViewTests {
     #expect(pixels.width == UInt32(expected.width))
     #expect(pixels.height == UInt32(expected.height))
   }
+
+  @Test
+  func contentScaleMatchesThePixelConversion() {
+    let view = GhosttySurfaceView(paneID: PaneID(), initialSize: CGSize(width: 600, height: 400))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    window.contentView?.addSubview(view)
+    let pixels = view.convertToBacking(view.bounds.size)
+    #expect(view.backingScaleFactor() == Double(pixels.width / view.bounds.width))
+    #expect(view.backingScaleFactor() == Double(pixels.height / view.bounds.height))
+  }
 }
