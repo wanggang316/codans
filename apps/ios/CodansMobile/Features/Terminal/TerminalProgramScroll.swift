@@ -7,9 +7,6 @@ import CoreGraphics
 /// the mouse gets wheel reports; any other gets arrow keys (xterm's
 /// alternate scroll).
 nonisolated enum TerminalProgramScroll {
-  /// Rows of travel one wheel notch stands for. Programs scroll about
-  /// three lines per notch, so a report per row would outrun the finger.
-  static let rowsPerWheelNotch = 3
   /// The most rows one drag update sends: a fling must not queue more than
   /// a couple of screens behind the finger.
   static let maxRowsPerUpdate = 24
@@ -34,24 +31,18 @@ nonisolated enum TerminalProgramScroll {
     }
   }
 
-  /// What `rows` of scrolling types. `carry` holds the rows that did not
-  /// fill a wheel notch yet. Positive rows scroll toward earlier content.
+  /// What `rows` of scrolling types: one wheel report per row, as a
+  /// trackpad sends on the Mac, or one arrow key per row. Positive rows
+  /// scroll toward earlier content.
   ///
   /// `wheel` is one wheel report in the program's mouse encoding for that
   /// direction, nil when the program does not track the mouse or the
   /// report cannot be typed as text.
-  static func events(rows: Int, wheel: String?, carry: inout Int) -> [IPC.TerminalInputEvent] {
+  static func events(rows: Int, wheel: String?) -> [IPC.TerminalInputEvent] {
     guard rows != 0 else { return [] }
     guard let wheel else {
-      carry = 0
       return Array(repeating: .press(rows > 0 ? "ArrowUp" : "ArrowDown"), count: abs(rows))
     }
-    // A change of direction starts over: leftover rows the other way would
-    // swallow the first rows of the new one.
-    if (carry > 0) != (rows > 0) { carry = 0 }
-    let total = carry + rows
-    carry = total % rowsPerWheelNotch
-    let notches = abs(total / rowsPerWheelNotch)
-    return notches == 0 ? [] : [.text(String(repeating: wheel, count: notches))]
+    return [.text(String(repeating: wheel, count: abs(rows)))]
   }
 }

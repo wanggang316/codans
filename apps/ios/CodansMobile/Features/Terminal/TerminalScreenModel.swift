@@ -57,7 +57,6 @@ final class TerminalScreenModel {
     let view = MirrorTerminalView(cols: cols, rows: rows, font: Self.font)
     view.onProgramScroll = { [weak self] rows, wheel in self?.onProgramScroll?(rows, wheel) }
     view.pasteHandler = { [weak self] in self?.pasteHandler?() }
-    view.hasKeyboardFocus = hasKeyboardFocus
     terminalView = view
     return view
   }
@@ -66,12 +65,6 @@ final class TerminalScreenModel {
   /// program's wheel report when it tracks the mouse (see
   /// `TerminalProgramScroll`).
   @ObservationIgnored var onProgramScroll: ((Int, String?) -> Void)?
-
-  /// Whether this pane has the device's keyboard: its caret is then drawn
-  /// solid, as a focused terminal's.
-  @ObservationIgnored var hasKeyboardFocus = false {
-    didSet { terminalView?.hasKeyboardFocus = hasKeyboardFocus }
-  }
 
   /// Asked when the screen's edit menu opens: what Paste does with the
   /// pasteboard's text, or nil (no Paste) while the device may not type.

@@ -80,9 +80,6 @@ struct TerminalPaneView: View {
     }
     .task(id: store.fidelity == .approximate && store.phase == .live) { await hideApproximateHintLater() }
     .task(id: store.isInUseOnMac) { await settleInUseOnMac() }
-    .task(id: hasKeyboard && keyboard?.isFocused == true) {
-      store.screen.hasKeyboardFocus = hasKeyboard && keyboard?.isFocused == true
-    }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { store.send(.movedToBackground) }
     }

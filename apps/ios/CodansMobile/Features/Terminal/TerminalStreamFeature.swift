@@ -67,9 +67,6 @@ struct TerminalStreamFeature {
     var isFlushScheduled = false
     var isSending = false
     var modifiers = ModifierLatch()
-    /// Rows swiped over a full-screen program that have not filled a wheel
-    /// notch yet.
-    var scrollCarry = 0
     var composeDraft = ""
     /// Compose text queued or in flight, restored into the draft if its
     /// batch fails.
@@ -507,8 +504,7 @@ struct TerminalStreamFeature {
         guard state.canSendInput else { return .none }
         // A wheel report is raw bytes, which only a seat types; through the
         // Mac's surface the swipe is arrow keys.
-        let events = TerminalProgramScroll.events(
-          rows: rows, wheel: state.typesThroughSeat ? wheel : nil, carry: &state.scrollCarry)
+        let events = TerminalProgramScroll.events(rows: rows, wheel: state.typesThroughSeat ? wheel : nil)
         guard !events.isEmpty else { return .none }
         return enqueue(events, &state)
 

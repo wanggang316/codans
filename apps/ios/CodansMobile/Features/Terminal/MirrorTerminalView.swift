@@ -120,21 +120,6 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     setNeedsDisplay()
   }
 
-  /// Whether this terminal has the device's keyboard. SwiftTerm draws a
-  /// solid caret only for a first responder, which this view never is (the
-  /// keyboard belongs to `TerminalInputView`), so the pane being typed
-  /// into would show the hollow caret of an unfocused terminal.
-  var hasKeyboardFocus = false {
-    didSet {
-      guard hasKeyboardFocus != oldValue else { return }
-      setNeedsDisplay()
-    }
-  }
-
-  /// What SwiftTerm's renderers ask to choose the caret. The view still
-  /// never becomes first responder.
-  override var isFirstResponder: Bool { hasKeyboardFocus }
-
   // MARK: - Render only
 
   override var canBecomeFirstResponder: Bool { false }
@@ -185,7 +170,6 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     guard let outer = ancestor as? UIScrollView, outer !== outerScrollView else { return }
     outerScrollView = outer
     outer.panGestureRecognizer.require(toFail: programPan)
-    outer.panGestureRecognizer.require(toFail: selectPress)
   }
 
   /// A vertical swipe over a full-screen program, unless the zoomed
@@ -201,8 +185,11 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       let top = -outer.adjustedContentInset.top
       let bottom = max(top, outer.contentSize.height - outer.bounds.height + outer.adjustedContentInset.bottom)
       let offset = outer.contentOffset.y
+      // Room for less than a row is not room: the pinned bounds carry a
+      // quarter-cell slack, so the viewport can always move a few points.
+      let row = cellSize.height * outer.zoomScale
       // The finger moving down shows what is above.
-      if velocity.y > 0 ? offset > top + 1 : offset < bottom - 1 { return false }
+      if velocity.y > 0 ? offset > top + row : offset < bottom - row { return false }
     }
     return true
   }
@@ -210,9 +197,11 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   func gestureRecognizer(
     _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
   ) -> Bool {
-    // This view's own scroll pan has nothing to scroll on the alternate
-    // screen, but would still claim the touch.
-    if gestureRecognizer === programPan { return other === panGestureRecognizer }
+    // This view's own pans would claim the touch first: its scroll pan,
+    // which has nothing to scroll on the alternate screen, and the pan
+    // SwiftTerm installs while a program tracks the mouse, whose reports
+    // `send` drops.
+    if gestureRecognizer === programPan { return other.view === self && other is UIPanGestureRecognizer }
     // The selection gestures ride along with SwiftTerm's own taps and the
     // screen's tap.
     return gestureRecognizer === selectDoubleTap || gestureRecognizer === deselectTap
@@ -303,9 +292,6 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     selectPress.minimumPressDuration = 0.4
     selectPress.delegate = self
     addGestureRecognizer(selectPress)
-    // A press that became a selection must not also scroll.
-    panGestureRecognizer.require(toFail: selectPress)
-    programPan.require(toFail: selectPress)
 
     selectDoubleTap.addTarget(self, action: #selector(selectDoubleTapped))
     selectDoubleTap.numberOfTapsRequired = 2
@@ -346,6 +332,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     switch selectPress.state {
     case .began:
       stopProgramMomentum()
+      setScrollingEnabled(false)
       selectionAnchor = TerminalTextSelection.word(at: col, in: characters(inRow: row), row: row)
       // A press on empty space selects nothing and still offers the menu
       // (Paste, Select All).
@@ -356,13 +343,25 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       select(anchor.extended(toCol: col, row: row))
     case .ended:
       selectionAnchor = nil
+      setScrollingEnabled(true)
       presentEditMenu(at: point)
     case .cancelled, .failed:
       selectionAnchor = nil
+      setScrollingEnabled(true)
       clearSelection()
     default:
       break
     }
+  }
+
+  /// A press that became a selection must not also scroll: the drag that
+  /// follows extends the selection. Turned off for the press only, rather
+  /// than making every pan wait for the press to fail, which would hold
+  /// back each scroll.
+  private func setScrollingEnabled(_ enabled: Bool) {
+    panGestureRecognizer.isEnabled = enabled
+    programPan.isEnabled = enabled
+    outerScrollView?.panGestureRecognizer.isEnabled = enabled
   }
 
   /// SwiftTerm's selection ends before its end cell.

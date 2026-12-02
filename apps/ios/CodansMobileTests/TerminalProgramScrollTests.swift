@@ -30,26 +30,17 @@ struct TerminalProgramScrollTests {
 
   @Test
   func aProgramThatDoesNotTrackTheMouseGetsArrowKeys() {
-    var carry = 2
-    let up = TerminalProgramScroll.events(rows: 2, wheel: nil, carry: &carry)
-    #expect(up == [.press("ArrowUp"), .press("ArrowUp")])
-    #expect(carry == 0)
-    #expect(TerminalProgramScroll.events(rows: -1, wheel: nil, carry: &carry) == [.press("ArrowDown")])
-    #expect(TerminalProgramScroll.events(rows: 0, wheel: nil, carry: &carry).isEmpty)
+    #expect(TerminalProgramScroll.events(rows: 2, wheel: nil) == [.press("ArrowUp"), .press("ArrowUp")])
+    #expect(TerminalProgramScroll.events(rows: -1, wheel: nil) == [.press("ArrowDown")])
+    #expect(TerminalProgramScroll.events(rows: 0, wheel: nil).isEmpty)
   }
 
   @Test
-  func aProgramThatTracksTheMouseGetsOneWheelNotchPerThreeRows() {
-    var carry = 0
-    #expect(TerminalProgramScroll.events(rows: 2, wheel: Self.wheelUp, carry: &carry).isEmpty)
-    #expect(carry == 2)
-    let notches = TerminalProgramScroll.events(rows: 5, wheel: Self.wheelUp, carry: &carry)
-    #expect(notches == [.text(Self.wheelUp + Self.wheelUp)])
-    #expect(carry == 1)
-    // Turning around drops the row left over from the other direction.
+  func aProgramThatTracksTheMouseGetsOneWheelReportPerRow() {
+    let two = TerminalProgramScroll.events(rows: 2, wheel: Self.wheelUp)
+    #expect(two == [.text(Self.wheelUp + Self.wheelUp)])
     let down = "\u{1B}[<65;40;12M"
-    #expect(TerminalProgramScroll.events(rows: -3, wheel: down, carry: &carry) == [.text(down)])
-    #expect(carry == 0)
+    #expect(TerminalProgramScroll.events(rows: -1, wheel: down) == [.text(down)])
   }
 
   @Test
