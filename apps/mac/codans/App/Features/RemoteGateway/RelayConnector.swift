@@ -89,16 +89,28 @@ final class RelayConnector {
 
   // MARK: - Control connection
 
+  /// How long a control connection must stay online for its end to count
+  /// as a drop rather than a failed attempt. Shorter ones still back off,
+  /// so a relay that accepts and closes at once is not hammered.
+  private static let stableAfter: Duration = .seconds(30)
+
   private func run() async {
     var failures = 0
     while !Task.isCancelled {
       status = .connecting
+      let started = ContinuousClock.now
       do {
         try await serveControl()
         failures = 0
       } catch {
         if Task.isCancelled { break }
-        failures += 1
+        // A control connection always ends by throwing, also after hours
+        // online. One that held is a drop to reconnect from at once, not
+        // another failure: counting it would leave every reconnect after
+        // the fifth drop (sleep, a network change, a relay deploy) waiting
+        // out the full backoff with the Mac unreachable.
+        let held = status == .online && ContinuousClock.now - started >= Self.stableAfter
+        failures = held ? 0 : failures + 1
         status = .failed(Self.describe(statusCode: lastStatusCode))
         logger.notice("relay control failed: \(String(describing: error), privacy: .public)")
       }
@@ -122,8 +134,17 @@ final class RelayConnector {
       task.cancel(with: .goingAway, reason: nil)
       if control === task { control = nil }
     }
+    // The request's own timeout is the socket's idle timeout
+    // (`RemoteRelay.idleTimeout`), too long to wait on a relay that does
+    // not answer, so opening gets a deadline of its own.
+    let openDeadline = Task {
+      try await Task.sleep(for: .seconds(RemoteRelay.openTimeout))
+      task.cancel(with: .goingAway, reason: nil)
+    }
+    defer { openDeadline.cancel() }
     // Completes once the upgrade succeeded; a refused upgrade throws here.
     try await task.send(.string(tokensMessage()))
+    openDeadline.cancel()
     status = .online
     logger.info("relay control online as \(self.coordinates.macID.prefix(6), privacy: .public)…")
     let pinger = Task.detached { await RelaySocket.keepAlive(task) }

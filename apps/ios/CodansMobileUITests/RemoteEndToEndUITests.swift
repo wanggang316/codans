@@ -262,14 +262,14 @@ final class RemoteEndToEndUITests: XCTestCase {
     shot("\(prefix)-3-key-bar")
 
     let menu = app.descendants(matching: .any)["tab-menu"].firstMatch
-    XCTAssertTrue(menu.waitForExistence(timeout: 5), "terminal has no title menu")
+    XCTAssertTrue(menu.waitForExistence(timeout: 5), "terminal has no menu button")
     menu.tap()
-    XCTAssertTrue(app.buttons["New Tab"].waitForExistence(timeout: 5), "title menu never opened")
+    XCTAssertTrue(app.buttons["New Tab"].waitForExistence(timeout: 5), "navigator sheet never opened")
     sleep(1)
     shot("\(prefix)-4-tab-menu")
-    // The menu lists the worktree's tabs; the shell tab has the real shell.
+    // The sheet lists the worktree's tabs; the shell tab has the real shell.
     let shellTab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "shell")).firstMatch
-    XCTAssertTrue(shellTab.exists, "title menu has no shell tab")
+    XCTAssertTrue(shellTab.exists, "navigator sheet has no shell tab")
     shellTab.tap()
     expectation(for: NSPredicate(format: "value CONTAINS %@", "client.test.ts"), evaluatedWith: text)
     waitForExpectations(timeout: 15)
@@ -430,14 +430,15 @@ final class RemoteEndToEndUITests: XCTestCase {
     app.typeText(text)
   }
 
-  /// Picks an item from the terminal's title menu.
+  /// Picks an action from the navigator sheet behind the header's menu
+  /// button.
   @MainActor
   private func pick(_ item: String, in app: XCUIApplication) {
     let menu = app.descendants(matching: .any)["tab-menu"].firstMatch
-    XCTAssertTrue(menu.waitForExistence(timeout: 10), "terminal has no title menu")
+    XCTAssertTrue(menu.waitForExistence(timeout: 10), "terminal has no menu button")
     menu.tap()
     let button = app.buttons[item]
-    XCTAssertTrue(button.waitForExistence(timeout: 5), "title menu has no \(item)")
+    XCTAssertTrue(button.waitForExistence(timeout: 5), "navigator sheet has no \(item)")
     button.tap()
   }
 

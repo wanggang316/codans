@@ -296,6 +296,33 @@ struct TerminalStreamRegistryTests {
   }
 
   @Test(.timeLimit(.minutes(1)))
+  func aSeatAskingForANewGridKeepsThePaneSizedForItsDevice() async throws {
+    let fixture = try Fixture.withLivePane()
+    fixture.macGrid = .init(cols: 135, rows: 53)
+    let phone = "remote:\(Fixture.deviceID.uuidString)"
+    let session = try fixture.registry.attach(seatRequest(fixture.paneID), caller: phone, canType: true).get()
+    let connection = try #require(fixture.connections.value.first)
+    let consumer = Task { _ = await session.next() }
+    defer { consumer.cancel() }
+    let sizing = fixture.registry.sizing
+    let paneID = fixture.paneID
+    connection.emitObserveState(cols: 135, rows: 53, "")
+    connection.emitObserveResize(cols: 58, rows: 36)
+    await waitUntil { sizing.panes[paneID] != nil }
+
+    // The device's keyboard came up: the PTY is still at the old grid.
+    let resize = IPC.PaneSetStreamSizeRequest(paneID: paneID, size: .init(cols: 58, rows: 20))
+    try fixture.registry.setSeatSize(resize, caller: phone).get()
+    #expect(sizing.panes[paneID]?.rows == 36)
+    connection.emitObserveResize(cols: 58, rows: 20)
+    await waitUntil { sizing.panes[paneID]?.rows == 20 }
+
+    // The Mac taking the pane back still clears it at once.
+    connection.emitObserveResize(cols: 135, rows: 53)
+    await waitUntil { sizing.panes[paneID] == nil }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   func endingTheLastStreamClearsThePanesSizing() async throws {
     let fixture = try Fixture.withLivePane()
     fixture.macGrid = .init(cols: 135, rows: 53)

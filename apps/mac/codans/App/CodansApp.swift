@@ -1432,6 +1432,18 @@ final class AppState {
         },
         deviceName: { [weak self] caller in
           CallerContext.deviceID(fromStreamCallerKey: caller).flatMap { self?.remoteGateway?.devices.device($0)?.name }
+        },
+        theme: { [weak terminalEngine] in
+          terminalEngine?.ghosttyRuntime?.resolvedThemeColors().flatMap { IPC.TerminalTheme($0) }
+        },
+        // Posted after a config reload and after a light/dark switch. The
+        // registry lives as long as the app, so the observer is never removed.
+        observeTheme: { handler in
+          _ = NotificationCenter.default.addObserver(
+            forName: .ghosttyRuntimeConfigApplied, object: nil, queue: .main
+          ) { _ in
+            MainActor.assumeIsolated { handler() }
+          }
         }
       ),
       sizing: remotePaneSizing

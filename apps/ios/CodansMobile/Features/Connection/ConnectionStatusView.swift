@@ -34,6 +34,8 @@ struct ConnectionBanner: View {
   let health: ConnectionHealth
   let retry: () -> Void
   let pairAgain: () -> Void
+  /// Drawn as a panel over the content rather than a strip in the layout.
+  var isFloating = false
 
   var body: some View {
     if health.isPaired, !health.isLive {
@@ -44,7 +46,8 @@ struct ConnectionBanner: View {
           title: title,
           detail: { Text(detail(now: context.date)).monospacedDigit() },
           actionTitle: actionTitle,
-          action: action
+          action: action,
+          isFloating: isFloating
         )
       }
       .accessibilityIdentifier("connection-banner")
@@ -108,6 +111,99 @@ struct ConnectionBanner: View {
   /// "Updated 3 min ago"; "Updated just now" under a minute.
   static func updated(_ date: Date, now: Date) -> String {
     StaleBadge.text(date, now: now)
+  }
+}
+
+/// The connection's state over a terminal page (D67): a rounded panel that
+/// floats over the content and shows only when there is something to say,
+/// so the header and the layout under it never move.
+///
+/// It waits a moment before it appears — a drop that heals at once never
+/// shows — stays while the Mac is being reached, with the attempt, the
+/// countdown and "Retry now", confirms the reconnect, and leaves. A swipe
+/// up puts it away until the connection changes; the dimmed content under
+/// it still says the data is old.
+struct ConnectionFloatingNotice: View {
+  let health: ConnectionHealth
+  let retry: () -> Void
+  let pairAgain: () -> Void
+
+  private enum Stage {
+    case hidden
+    case trouble
+    case recovered
+  }
+
+  @State private var stage = Stage.hidden
+  @State private var isDismissed = false
+
+  private var isTroubled: Bool { health.isPaired && !health.isLive }
+
+  var body: some View {
+    ZStack(alignment: .top) {
+      if !isDismissed {
+        switch stage {
+        case .hidden:
+          EmptyView()
+        case .trouble:
+          ConnectionBanner(health: health, retry: retry, pairAgain: pairAgain, isFloating: true)
+            .gesture(
+              DragGesture(minimumDistance: 12).onEnded { value in
+                if value.translation.height < -12 { isDismissed = true }
+              }
+            )
+            .accessibilityAction(named: "Dismiss") { isDismissed = true }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        case .recovered:
+          recovered
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+      }
+    }
+    .frame(maxWidth: 440)
+    .padding(.horizontal, Theme.Space.sm)
+    .padding(.top, Theme.Space.xs)
+    .themeAnimation(stage)
+    .themeAnimation(isDismissed)
+    .task(id: isTroubled) { await settle() }
+  }
+
+  private var recovered: some View {
+    HStack(spacing: Theme.Space.xs) {
+      StatusDot(color: health.tone.color)
+      Text(health.title)
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(Color.ink)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, Theme.Space.md)
+    .padding(.vertical, 10)
+    .background(Color.surfaceElevated, in: .capsule)
+    .overlay { Capsule().strokeBorder(Color.hairline) }
+    .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("connection-recovered")
+  }
+
+  private func settle() async {
+    if isTroubled {
+      // A new drop is news again, even after the last one was put away.
+      isDismissed = false
+      guard stage != .trouble else { return }
+      try? await Task.sleep(for: .seconds(1))
+      guard !Task.isCancelled else { return }
+      stage = .trouble
+    } else {
+      guard stage == .trouble, health.isLive else {
+        stage = .hidden
+        return
+      }
+      isDismissed = false
+      stage = .recovered
+      try? await Task.sleep(for: .seconds(1.8))
+      guard !Task.isCancelled else { return }
+      stage = .hidden
+    }
   }
 }
 

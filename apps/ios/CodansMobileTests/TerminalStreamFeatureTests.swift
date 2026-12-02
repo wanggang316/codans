@@ -34,6 +34,43 @@ struct TerminalStreamFeatureTests {
   }
 
   @Test
+  func themeFramesReachTheScreenWhateverTheirEpoch() async {
+    let screen = TerminalScreenModel(isRecording: true)
+    let (frames, continuation) = AsyncThrowingStream<IPC.TerminalStreamFrame, Error>.makeStream()
+    let store = TestStore(initialState: makeState(screen: screen)) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.remoteClient.attachStream = { _, _, _ in frames }
+    }
+    let dark = IPC.TerminalTheme(
+      background: "#101010", foreground: "#EEEEEE", palette: Array(repeating: "#808080", count: 16))
+    let light = IPC.TerminalTheme(
+      background: "#FAFAFA", foreground: "#202020", palette: Array(repeating: "#808080", count: 16))
+
+    await store.send(.task) { $0.isAttached = true }
+
+    // Ahead of the first reset, so the blank screen is already the right colour.
+    continuation.yield(frame(1, epoch: 1, .theme(dark)))
+    await store.receive(\.frameReceived)
+    continuation.yield(frame(2, epoch: 1, .reset(cols: 80, rows: 24, fidelity: .exact)))
+    await store.receive(\.frameReceived) {
+      $0.epoch = 1
+      $0.grid = .init(cols: 80, rows: 24)
+      $0.phase = .live
+    }
+    // The Mac switched to light; a theme does not wait for its epoch's reset.
+    continuation.yield(frame(3, epoch: 2, .theme(light)))
+    await store.receive(\.frameReceived)
+    // The pane exits first, so the stream's end is not a drop to retry.
+    continuation.yield(frame(4, epoch: 1, .exited(reason: "exit 0", exitCode: 0)))
+    await store.receive(\.frameReceived) { $0.phase = .exited(reason: "exit 0") }
+    continuation.finish()
+    await store.receive(\.streamEnded) { $0.isAttached = false }
+
+    #expect(screen.commands == [.theme(dark), .reset(cols: 80, rows: 24), .theme(light)])
+  }
+
+  @Test
   func appliesFramesOfTheCurrentEpochOnly() async {
     let screen = TerminalScreenModel(isRecording: true)
     let (frames, continuation) = AsyncThrowingStream<IPC.TerminalStreamFrame, Error>.makeStream()
@@ -521,6 +558,84 @@ struct TerminalStreamFeatureTests {
     #expect(!store.state.isFittedToDevice)
     await store.send(.frameReceived(frame(1, epoch: 1, .reset(cols: 58, rows: 36, fidelity: .exact))))
     #expect(store.state.isFittedToDevice)
+  }
+
+  /// A fitted pane as the keyboard is about to come up.
+  private func fittedState(screen: TerminalScreenModel) -> TerminalStreamFeature.State {
+    var state = seatState(screen: screen)
+    state.phase = .live
+    state.epoch = 1
+    state.isAttached = true
+    state.isAttachedWithSeat = true
+    state.seat = .init(cols: 58, rows: 36)
+    state.grid = .init(cols: 58, rows: 36)
+    return state
+  }
+
+  @Test
+  func aNewGridOnAFittedPaneIsNotTheMacTakingIt() async {
+    let clock = TestClock()
+    let store = TestStore(initialState: fittedState(screen: TerminalScreenModel(isRecording: true))) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.remoteClient.setSeatSize = { _, _ in }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    // The keyboard comes up: the pane keeps the old grid until the Mac
+    // resizes it, which is not the Mac having taken it.
+    await store.send(.seatSizeChanged(.init(cols: 58, rows: 20)))
+    #expect(store.state.isSeatSizePending)
+    #expect(!store.state.isInUseOnMac)
+    #expect(store.state.holdsPaneSize)
+    await clock.advance(by: TerminalStreamFeature.seatSizeSettle)
+    await store.receive(\.seatSizeSettled)
+    #expect(!store.state.isInUseOnMac)
+    await store.send(.frameReceived(frame(1, epoch: 1, .resized(cols: 58, rows: 20))))
+    #expect(!store.state.isSeatSizePending)
+    #expect(store.state.isFittedToDevice)
+    #expect(!store.state.isInUseOnMac)
+    // Nothing is left waiting to call the pane the Mac's.
+    await clock.advance(by: TerminalStreamFeature.seatSizePendingTimeout)
+    #expect(!store.state.isInUseOnMac)
+  }
+
+  @Test
+  func aPaneThatNeverFollowsTheNewGridReadsAsInUseOnTheMac() async {
+    let clock = TestClock()
+    let store = TestStore(initialState: fittedState(screen: TerminalScreenModel(isRecording: true))) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.remoteClient.setSeatSize = { _, _ in }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.seatSizeChanged(.init(cols: 58, rows: 20)))
+    await clock.advance(by: TerminalStreamFeature.seatSizeSettle)
+    await store.receive(\.seatSizeSettled)
+    await clock.advance(by: TerminalStreamFeature.seatSizePendingTimeout)
+    await store.receive(\.seatSizePendingExpired)
+    #expect(store.state.isInUseOnMac)
+  }
+
+  @Test
+  func aNewGridWhileTheMacHasThePaneKeepsTheNotice() async {
+    var state = fittedState(screen: TerminalScreenModel(isRecording: true))
+    state.grid = .init(cols: 170, rows: 48)
+    let store = TestStore(initialState: state) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    #expect(store.state.isInUseOnMac)
+    await store.send(.seatSizeChanged(.init(cols: 58, rows: 20)))
+    #expect(!store.state.isSeatSizePending)
+    #expect(store.state.isInUseOnMac)
+    await store.skipInFlightEffects()
   }
 
   @Test

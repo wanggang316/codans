@@ -52,12 +52,13 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
   init(model: TerminalScreenModel) {
     self.model = model
     super.init(frame: .zero)
-    backgroundColor = MirrorTerminalView.background
     scrollView.delegate = self
     scrollView.bouncesZoom = true
     scrollView.showsHorizontalScrollIndicator = false
     scrollView.contentInsetAdjustmentBehavior = .never
-    scrollView.backgroundColor = MirrorTerminalView.background
+    applyTheme()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(applyTheme), name: TerminalThemeStore.didChange, object: nil)
     addSubview(scrollView)
     scrollView.addSubview(container)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
@@ -69,6 +70,14 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  /// The room around a grid smaller than the screen is the terminal's
+  /// background too.
+  @objc private func applyTheme() {
+    let background = TerminalThemeStore.shared.theme.background.uiColor
+    backgroundColor = background
+    scrollView.backgroundColor = background
+  }
 
   func attach(_ model: TerminalScreenModel) {
     if self.model.host === self { self.model.host = nil }

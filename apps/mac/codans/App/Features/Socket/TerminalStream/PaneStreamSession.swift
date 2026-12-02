@@ -17,6 +17,10 @@ import os
 /// allowed to hold the Mac's memory hostage: the queue is dropped, the
 /// epoch goes up, and a fresh snapshot restarts the stream at the new
 /// epoch. The client sees a `reset` instead of a hole.
+///
+/// The Mac's terminal colours go out as a `theme` frame ahead of every
+/// `reset` and whenever they change, so a mirror is never painted in
+/// colours the Mac is not using.
 actor PaneStreamSession {
   nonisolated struct Configuration: Equatable, Sendable {
     var scrollbackRows: UInt32 = 1000
@@ -60,6 +64,7 @@ actor PaneStreamSession {
   }
 
   private enum Item {
+    case theme(IPC.TerminalTheme)
     case reset(GridSize, IPC.TerminalStreamFidelity)
     /// `snapshot` chunks repaint after a reset and go out without waiting;
     /// live output is coalesced.
@@ -96,6 +101,8 @@ actor PaneStreamSession {
   private var seq = 0
   private(set) var epoch = 1
   private var lastSize: GridSize?
+  /// The Mac's terminal colours as last told; nil when they are unknown.
+  private var theme: IPC.TerminalTheme?
 
   private var queue: [Item] = []
   /// Live output bytes in `queue`; snapshot chunks do not count, so a
@@ -120,6 +127,7 @@ actor PaneStreamSession {
     connection: any ZmxObserverConnection,
     configuration: Configuration = Configuration(),
     clock: any Clock<Duration> = ContinuousClock(),
+    theme: IPC.TerminalTheme? = nil,
     gridSize: @escaping @Sendable () async -> GridSize? = { nil },
     onGrid: @escaping @Sendable (GridSize) -> Void = { _ in },
     onEnd: @escaping @Sendable () -> Void = {}
@@ -127,6 +135,7 @@ actor PaneStreamSession {
     self.connection = connection
     self.configuration = configuration
     self.clock = clock
+    self.theme = theme
     self.gridSize = gridSize
     self.onEnd = onEnd
     self.onGrid = onGrid
@@ -181,6 +190,15 @@ actor PaneStreamSession {
       }
       await self?.resnapshotAfterSettle()
     }
+  }
+
+  /// The Mac's terminal colours changed. A stream that has not started
+  /// only remembers them: its first snapshot carries them.
+  func themeChanged(_ theme: IPC.TerminalTheme) {
+    guard theme != self.theme else { return }
+    self.theme = theme
+    guard started else { return }
+    enqueue(.theme(theme))
   }
 
   /// Ends the stream and closes the daemon connection. Idempotent.
@@ -280,6 +298,9 @@ actor PaneStreamSession {
   private func enqueueSnapshot(size: GridSize, fidelity: IPC.TerminalStreamFidelity, state: Data) {
     lastSize = size
     if fidelity == .exact { onGrid(size) }
+    // Ahead of the reset, so the blank screen is already the right colour.
+    // Sent with every snapshot: an overflow may have dropped a queued one.
+    if let theme { enqueue(.theme(theme)) }
     enqueue(.reset(size, fidelity))
     var offset = state.startIndex
     while offset < state.endIndex {
@@ -359,6 +380,9 @@ actor PaneStreamSession {
   private func takeReadyPayload() -> IPC.TerminalStreamPayload? {
     guard let head = queue.first else { return nil }
     switch head {
+    case .theme(let theme):
+      queue.removeFirst()
+      return .theme(theme)
     case .reset(let size, let fidelity):
       queue.removeFirst()
       return .reset(cols: Int(size.cols), rows: Int(size.rows), fidelity: fidelity)

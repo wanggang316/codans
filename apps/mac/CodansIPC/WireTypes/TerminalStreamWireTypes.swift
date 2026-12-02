@@ -115,8 +115,59 @@ extension IPC {
     case approximate
   }
 
+  /// The colours the Mac draws its terminals with, resolved against its
+  /// current light or dark appearance, so a mirror can match them.
+  /// Colours are `#RRGGBB`.
+  public struct TerminalTheme: Codable, Equatable, Hashable, Sendable {
+    public let background: String
+    public let foreground: String
+    /// Nil when the Mac's cursor has no fixed colour (it follows the
+    /// cell); a mirror then draws it in the foreground colour.
+    public let cursor: String?
+    /// The 16 ANSI colours, in index order.
+    public let palette: [String]
+
+    public init(background: String, foreground: String, cursor: String? = nil, palette: [String]) {
+      self.background = background
+      self.foreground = foreground
+      self.cursor = cursor
+      self.palette = palette
+    }
+
+    public static let paletteCount = 16
+
+    /// `#RRGGBB` for 8-bit components.
+    public static func hex(r: UInt8, g: UInt8, b: UInt8) -> String {
+      String(format: "#%02X%02X%02X", r, g, b)
+    }
+
+    /// The components of a `#RRGGBB` colour, or nil when it is not one.
+    public static func components(_ hex: String) -> (r: UInt8, g: UInt8, b: UInt8)? {
+      // The digits are checked first: `UInt32(_:radix:)` also takes a sign.
+      let digits = hex.dropFirst()
+      guard hex.hasPrefix("#"), digits.utf8.count == 6, digits.allSatisfy(\.isHexDigit),
+        let value = UInt32(digits, radix: 16)
+      else { return nil }
+      return (UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF))
+    }
+
+    /// Whether every colour parses and the palette is complete. A mirror
+    /// ignores a theme that is not valid rather than drawing part of it.
+    public var isValid: Bool {
+      var colors = palette
+      colors.append(background)
+      colors.append(foreground)
+      if let cursor { colors.append(cursor) }
+      return palette.count == Self.paletteCount && colors.allSatisfy { Self.components($0) != nil }
+    }
+  }
+
   /// What one `pane.attachStream` frame carries.
   public enum TerminalStreamPayload: Equatable, Sendable {
+    /// The Mac's terminal colours: sent before the first `reset`, before
+    /// each later one, and whenever they change (a new theme, or the Mac
+    /// switching between light and dark). Not tied to an epoch.
+    case theme(TerminalTheme)
     /// Reset the emulator to a blank `cols`×`rows` screen; the `output`
     /// frames that follow repaint it and then continue live.
     case reset(cols: Int, rows: Int, fidelity: TerminalStreamFidelity)
@@ -134,6 +185,7 @@ extension IPC {
 
     public var kind: String {
       switch self {
+      case .theme: return "theme"
       case .reset: return "reset"
       case .output: return "output"
       case .resized: return "resized"
@@ -146,6 +198,7 @@ extension IPC {
 
   /// One `pane.attachStream` frame. Flat on the wire, discriminated by
   /// `kind`: `{"v": 1, "seq": 7, "epoch": 1, "kind": "output", "data": "<base64>"}`.
+  /// A `theme` frame nests its colours under `theme`.
   ///
   /// `seq` increases by one per frame. `epoch` increases whenever the
   /// server had to drop output it could not deliver in time; every frame
@@ -167,7 +220,7 @@ extension IPC {
     }
 
     private enum CodingKeys: String, CodingKey {
-      case v, seq, epoch, kind, cols, rows, fidelity, data, reason, exitCode
+      case v, seq, epoch, kind, cols, rows, fidelity, data, reason, exitCode, theme
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +230,8 @@ extension IPC {
       epoch = try c.decode(Int.self, forKey: .epoch)
       let kind = try c.decode(String.self, forKey: .kind)
       switch kind {
+      case "theme":
+        payload = .theme(try c.decode(TerminalTheme.self, forKey: .theme))
       case "reset":
         // An unknown fidelity from a newer server is at best approximate.
         let fidelity = try c.decodeIfPresent(String.self, forKey: .fidelity)
@@ -214,6 +269,8 @@ extension IPC {
       try c.encode(epoch, forKey: .epoch)
       try c.encode(payload.kind, forKey: .kind)
       switch payload {
+      case .theme(let theme):
+        try c.encode(theme, forKey: .theme)
       case .reset(let cols, let rows, let fidelity):
         try c.encode(cols, forKey: .cols)
         try c.encode(rows, forKey: .rows)
