@@ -120,6 +120,21 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     setNeedsDisplay()
   }
 
+  /// Whether this terminal has the device's keyboard. SwiftTerm draws a
+  /// solid caret only for a first responder, which this view never is (the
+  /// keyboard belongs to `TerminalInputView`), so the pane being typed
+  /// into would show the hollow caret of an unfocused terminal.
+  var hasKeyboardFocus = false {
+    didSet {
+      guard hasKeyboardFocus != oldValue else { return }
+      setNeedsDisplay()
+    }
+  }
+
+  /// What SwiftTerm's renderers ask to choose the caret. The view still
+  /// never becomes first responder.
+  override var isFirstResponder: Bool { hasKeyboardFocus }
+
   // MARK: - Render only
 
   override var canBecomeFirstResponder: Bool { false }
