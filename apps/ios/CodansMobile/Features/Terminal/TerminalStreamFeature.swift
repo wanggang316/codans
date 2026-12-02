@@ -57,6 +57,11 @@ struct TerminalStreamFeature {
     /// A take-over was asked for and the pane has not taken this device's
     /// size yet.
     var isTakingOver = false
+    /// This device's grid changed (the keyboard, a rotation) while the
+    /// pane was fitted to it, and the pane has not followed yet. Until it
+    /// does the pane's grid differs from `seat` without the Mac having
+    /// taken the pane, so the in-use notice stays away.
+    var isSeatSizePending = false
 
     var outbox: [IPC.TerminalInputEvent] = []
     var isFlushScheduled = false
@@ -110,11 +115,18 @@ struct TerminalStreamFeature {
       return typesThroughSeat && grid == seat
     }
 
+    /// The pane is this device's to size: fitted, or following a change
+    /// of this device's grid. What the screen shows as "fitted", so the
+    /// keyboard coming up does not blink it off and on.
+    var holdsPaneSize: Bool { isFittedToDevice || isSeatSizePending }
+
     /// The Mac has the pane at its size although this device has a seat:
     /// someone typed or took over there. The pane shows the Mac's grid
     /// under the in-use notice until this device takes over again.
     var isInUseOnMac: Bool {
-      guard typesThroughSeat, isAttachedWithSeat, phase == .live, let seat, let grid else { return false }
+      guard typesThroughSeat, isAttachedWithSeat, phase == .live, !isSeatSizePending, let seat, let grid else {
+        return false
+      }
       return grid != seat
     }
 
@@ -192,6 +204,8 @@ struct TerminalStreamFeature {
     case seatSizeChanged(Grid)
     case seatWaitExpired
     case seatSizeSettled
+    /// The pane did not take this device's new grid in time.
+    case seatSizePendingExpired
     /// Take the pane's size now, or give it back to the Mac.
     case fitToDeviceTapped
     case giveSizeBackTapped
@@ -235,6 +249,7 @@ struct TerminalStreamFeature {
     case seatWait(UUID)
     case seatSize(UUID)
     case takeOver(UUID)
+    case seatSizePending(UUID)
   }
 
   /// How long typed keys wait to share one `terminal.sendEvents` call.
@@ -251,6 +266,9 @@ struct TerminalStreamFeature {
   /// How long a take-over waits for the pane to take this device's size
   /// before the notice says the Mac kept it.
   nonisolated static let takeOverTimeout: Duration = .seconds(3)
+  /// How long the pane has to follow this device's new grid before a
+  /// grid that still differs reads as the Mac having taken the pane.
+  nonisolated static let seatSizePendingTimeout: Duration = .seconds(2)
 
   nonisolated static func retryDelay(afterFailures failures: Int) -> Duration {
     .milliseconds(500) * (1 << min(max(failures - 1, 0), 4))
@@ -288,6 +306,7 @@ struct TerminalStreamFeature {
 
       case .seatSizeChanged(let size):
         guard size != state.seat else { return .none }
+        let wasFitted = state.isFittedToDevice
         state.seat = size
         if state.isWaitingForSeat {
           state.isWaitingForSeat = false
@@ -297,6 +316,7 @@ struct TerminalStreamFeature {
         // The grid came after the stream opened without a seat: open it
         // again with one.
         if !state.isAttachedWithSeat, state.isConnected { return attach(&state) }
+        if wasFitted { state.isSeatSizePending = true }
         return .run { [clock] send in
           try await clock.sleep(for: Self.seatSizeSettle)
           await send(.seatSizeSettled)
@@ -304,14 +324,32 @@ struct TerminalStreamFeature {
         .cancellable(id: CancelID.seatSize(state.instance), cancelInFlight: true)
 
       case .seatSizeSettled:
-        guard let seat = state.seat, state.isAttached, state.typesThroughSeat, state.isConnected else { return .none }
+        guard let seat = state.seat, state.isAttached, state.typesThroughSeat, state.isConnected else {
+          state.isSeatSizePending = false
+          return .none
+        }
         let setSeatSize = remoteClient.setSeatSize
         let paneID = state.paneID
-        return .run { _ in
+        let call: Effect<Action> = .run { _ in
           try await setSeatSize(paneID, IPC.TerminalGridSize(cols: seat.cols, rows: seat.rows))
         } catch: { error, send in
           await send(.seatCallFailed(RemoteFailure(error)))
         }
+        // The size may already be the pane's: back at the grid it has.
+        if state.grid == seat { state.isSeatSizePending = false }
+        guard state.isSeatSizePending else { return call }
+        return .merge(
+          call,
+          .run { [clock] send in
+            try await clock.sleep(for: Self.seatSizePendingTimeout)
+            await send(.seatSizePendingExpired)
+          }
+          .cancellable(id: CancelID.seatSizePending(state.instance), cancelInFlight: true)
+        )
+
+      case .seatSizePendingExpired:
+        state.isSeatSizePending = false
+        return .none
 
       case .fitToDeviceTapped, .giveSizeBackTapped:
         guard state.typesThroughSeat, state.isConnected else { return .none }
@@ -325,7 +363,9 @@ struct TerminalStreamFeature {
         }
         guard claim else {
           state.isTakingOver = false
-          return .merge(.cancel(id: CancelID.takeOver(state.instance)), call)
+          state.isSeatSizePending = false
+          return .merge(
+            .cancel(id: CancelID.takeOver(state.instance)), .cancel(id: CancelID.seatSizePending(state.instance)), call)
         }
         // The notice shows progress until the pane's grid is this
         // device's; an old daemon ignores the claim, so the wait is bounded.
@@ -347,13 +387,15 @@ struct TerminalStreamFeature {
       case .movedToBackground:
         // Hand the pane back at once rather than when the connection
         // finally drops; typing again takes it back.
-        guard state.isFittedToDevice, state.isAttachedWithSeat, state.isConnected else { return .none }
+        guard state.holdsPaneSize, state.isAttachedWithSeat, state.isConnected else { return .none }
         return .send(.giveSizeBackTapped)
 
       case .seatCallFailed(let failure):
         if failure.kind == .unsupported { state.isSeatUnavailable = true }
         state.isTakingOver = false
-        return .cancel(id: CancelID.takeOver(state.instance))
+        state.isSeatSizePending = false
+        return .merge(
+          .cancel(id: CancelID.takeOver(state.instance)), .cancel(id: CancelID.seatSizePending(state.instance)))
 
       case .seatInputFailed(let batch, let failure):
         state.isSending = false
@@ -380,6 +422,7 @@ struct TerminalStreamFeature {
         state.isSending = false
         state.modifiers.clear()
         state.isTakingOver = false
+        state.isSeatSizePending = false
         if let pending = state.composePending, state.composeDraft.isEmpty { state.composeDraft = pending }
         state.composePending = nil
         if state.phase == .live || state.phase == .connecting, state.grid != nil { state.phase = .reconnecting }
@@ -388,7 +431,8 @@ struct TerminalStreamFeature {
           .cancel(id: CancelID.retry(state.instance)),
           .cancel(id: CancelID.flush(state.instance)),
           .cancel(id: CancelID.send(state.instance)),
-          .cancel(id: CancelID.takeOver(state.instance))
+          .cancel(id: CancelID.takeOver(state.instance)),
+          .cancel(id: CancelID.seatSizePending(state.instance))
         )
 
       case .permissionChanged(let permission):
@@ -587,6 +631,7 @@ struct TerminalStreamFeature {
     guard state.isConnected else { return .none }
     if case .exited = state.phase { return .none }
     state.isAttached = true
+    state.isSeatSizePending = false
     if state.grid == nil {
       state.phase = .connecting
     } else if state.phase != .live {
@@ -620,7 +665,7 @@ struct TerminalStreamFeature {
       state.attachFailures = 0
       if case .exited = state.phase {} else { state.phase = .live }
       state.screen.reset(cols: cols, rows: rows)
-      return takeOverSettled(&state)
+      return sizeSettled(&state)
     case .output(let data):
       guard frame.epoch == state.epoch else { return .none }
       state.screen.feed(data)
@@ -628,7 +673,7 @@ struct TerminalStreamFeature {
       guard frame.epoch == state.epoch else { return .none }
       state.grid = Grid(cols: cols, rows: rows)
       state.screen.resize(cols: cols, rows: rows)
-      return takeOverSettled(&state)
+      return sizeSettled(&state)
     case .exited(let reason, _):
       state.phase = .exited(reason: reason)
       state.outbox.removeAll()
@@ -640,11 +685,20 @@ struct TerminalStreamFeature {
     return .none
   }
 
-  /// A take-over is done once the pane's grid is this device's.
-  private func takeOverSettled(_ state: inout State) -> Effect<Action> {
-    guard state.isTakingOver, state.isFittedToDevice else { return .none }
-    state.isTakingOver = false
-    return .cancel(id: CancelID.takeOver(state.instance))
+  /// A take-over, or a change of this device's grid, is done once the
+  /// pane's grid is this device's.
+  private func sizeSettled(_ state: inout State) -> Effect<Action> {
+    guard state.isFittedToDevice else { return .none }
+    var effects: [Effect<Action>] = []
+    if state.isTakingOver {
+      state.isTakingOver = false
+      effects.append(.cancel(id: CancelID.takeOver(state.instance)))
+    }
+    if state.isSeatSizePending {
+      state.isSeatSizePending = false
+      effects.append(.cancel(id: CancelID.seatSizePending(state.instance)))
+    }
+    return .merge(effects)
   }
 
   // MARK: - Input

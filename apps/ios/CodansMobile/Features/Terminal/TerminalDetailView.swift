@@ -90,7 +90,7 @@ struct TerminalDetailView: View {
           PaneStrip(
             location: location,
             agent: store.agents.kind(ofPane: location.pane.id),
-            isFitted: focused.isFittedToDevice,
+            isFitted: focused.holdsPaneSize,
             onSwipe: { offset in select(TerminalLayout.pane(offset, from: location.pane.id, in: location.tab)) }
           )
           TerminalPaneView(
@@ -122,7 +122,7 @@ struct TerminalDetailView: View {
             isRenaming = true
           },
           openOnMac: { focused.send(.openOnMacTapped) },
-          sizing: focused.typesThroughSeat ? (focused.isFittedToDevice ? .fitted : .mac) : nil,
+          sizing: focused.typesThroughSeat ? (focused.holdsPaneSize ? .fitted : .mac) : nil,
           fitToDevice: { focused.send(.fitToDeviceTapped) },
           giveSizeBack: { focused.send(.giveSizeBackTapped) },
           close: { closeConfirmation = $0 == .tab ? .tab : .pane }
