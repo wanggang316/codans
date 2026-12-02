@@ -51,15 +51,8 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
 
     let port = try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<NWEndpoint.Port, Error>) in
-      let resumed = OSAllocatedUnfairLock(initialState: false)
-      let resume: @Sendable (Result<NWEndpoint.Port, Error>) -> Void = { result in
-        let isFirst = resumed.withLock { done in
-          defer { done = true }
-          return !done
-        }
-        guard isFirst else { return }
-        continuation.resume(with: result)
-      }
+      let once = ResumeOnce(continuation)
+      let resume: @Sendable (Result<NWEndpoint.Port, Error>) -> Void = { once.resume(with: $0) }
       listener.stateUpdateHandler = { listenerState in
         switch listenerState {
         case .ready:

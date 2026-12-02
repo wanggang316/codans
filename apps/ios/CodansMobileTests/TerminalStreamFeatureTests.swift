@@ -398,7 +398,7 @@ struct TerminalStreamFeatureTests {
   }
 
   @Test
-  func attachingWaitsForTheScreenGridAndOpensASeatThatClaimsNow() async {
+  func attachingWaitsForTheScreenGridAndOpensASeatThatClaimsOnlyWhenTheMacIsNotLooking() async {
     let screen = TerminalScreenModel(isRecording: true)
     let clock = TestClock()
     let opened = LockIsolated<[(IPC.TerminalGridSize?, IPC.TerminalSizeClaim?)]>([])
@@ -422,7 +422,55 @@ struct TerminalStreamFeatureTests {
     for _ in 0..<100 where opened.value.isEmpty { await Task.yield() }
     #expect(opened.value.count == 1)
     #expect(opened.value.first?.0 == IPC.TerminalGridSize(cols: 58, rows: 36))
-    #expect(opened.value.first?.1 == .now)
+    #expect(opened.value.first?.1 == .auto)
+    await store.skipInFlightEffects()
+  }
+
+  @Test
+  func aPaneOpenedAtTheMacsSizeIsALookUntilThisDeviceHasHeldIt() async {
+    var state = seatState(screen: TerminalScreenModel(isRecording: true))
+    state.isAttached = true
+    state.isAttachedWithSeat = true
+    state.seat = .init(cols: 58, rows: 36)
+    let store = TestStore(initialState: state) {
+      TerminalStreamFeature()
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    // On screen on the Mac: the pane keeps the Mac's layout, with no
+    // in-use notice over it.
+    await store.send(.frameReceived(frame(1, epoch: 1, .reset(cols: 135, rows: 53, fidelity: .exact))))
+    #expect(store.state.isShowingMacLayout)
+    #expect(!store.state.isInUseOnMac)
+    // A key made this device the leader.
+    await store.send(.frameReceived(frame(2, epoch: 1, .resized(cols: 58, rows: 36))))
+    #expect(store.state.hasHeldPaneSize)
+    #expect(!store.state.isShowingMacLayout)
+    #expect(!store.state.isInUseOnMac)
+    // The Mac took it back: now it is in use there.
+    await store.send(.frameReceived(frame(3, epoch: 1, .resized(cols: 135, rows: 53))))
+    #expect(store.state.isInUseOnMac)
+    #expect(!store.state.isShowingMacLayout)
+  }
+
+  @Test
+  func aStreamThatDroppedWhileThisDeviceHeldThePaneTakesItStraightBack() async {
+    let opened = LockIsolated<[IPC.TerminalSizeClaim?]>([])
+    let store = TestStore(initialState: fittedState(screen: TerminalScreenModel(isRecording: true))) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.remoteClient.attachStream = { _, _, claim in
+        opened.withValue { $0.append(claim) }
+        return AsyncThrowingStream { _ in }
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.retryAttach)
+    for _ in 0..<100 where opened.value.isEmpty { await Task.yield() }
+    #expect(opened.value == [.now])
+    #expect(store.state.hasHeldPaneSize)
     await store.skipInFlightEffects()
   }
 
@@ -569,6 +617,7 @@ struct TerminalStreamFeatureTests {
     state.isAttachedWithSeat = true
     state.seat = .init(cols: 58, rows: 36)
     state.grid = .init(cols: 58, rows: 36)
+    state.hasHeldPaneSize = true
     return state
   }
 
@@ -675,6 +724,7 @@ struct TerminalStreamFeatureTests {
     state.isAttachedWithSeat = true
     state.seat = .init(cols: 58, rows: 36)
     state.grid = .init(cols: 135, rows: 53)
+    state.hasHeldPaneSize = true
     state.epoch = 1
     let store = TestStore(initialState: state) {
       TerminalStreamFeature()
@@ -710,6 +760,7 @@ struct TerminalStreamFeatureTests {
     state.isAttachedWithSeat = true
     state.seat = .init(cols: 58, rows: 36)
     state.grid = .init(cols: 135, rows: 53)
+    state.hasHeldPaneSize = true
     let store = TestStore(initialState: state) {
       TerminalStreamFeature()
     } withDependencies: {
@@ -742,6 +793,7 @@ struct TerminalStreamFeatureTests {
     mirror.isAttached = true
     mirror.grid = .init(cols: 135, rows: 53)
     mirror.seat = .init(cols: 58, rows: 36)
+    mirror.hasHeldPaneSize = true
     // Attached before the grid was known: a mirror, until it reopens with a seat.
     #expect(!mirror.isInUseOnMac)
     mirror.isAttachedWithSeat = true

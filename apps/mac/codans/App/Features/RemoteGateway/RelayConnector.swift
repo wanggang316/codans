@@ -231,12 +231,10 @@ nonisolated enum RelaySocket {
 
   static func ping(_ task: URLSessionWebSocketTask) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      // The pong handler can run more than once for one ping.
+      let once = ResumeOnce(continuation)
       task.sendPing { error in
-        if let error {
-          continuation.resume(throwing: error)
-        } else {
-          continuation.resume()
-        }
+        once.resume(with: error.map { .failure($0) } ?? .success(()))
       }
     }
   }

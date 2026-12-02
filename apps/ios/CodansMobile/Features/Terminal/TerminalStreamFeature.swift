@@ -18,11 +18,13 @@ import Foundation
 ///
 /// Seat: from a Mac that supports it (protocol minor 4) an interactive
 /// device attaches with its own grid, so the Mac opens a terminal seat for
-/// it at the pane's session and the pane takes this device's size at once:
-/// the device someone opened the pane on is the one in use. The Mac takes
-/// the pane back when someone types or takes over there; the pane then
-/// shows the Mac's grid under an in-use notice until this device takes
-/// over again, by its button or by typing. Keys go through the seat as
+/// it at the pane's session. A pane nobody can see on the Mac takes this
+/// device's size at once; one that is on screen there keeps the Mac's
+/// layout until this device types or asks to fit it (D68), so looking at
+/// a pane on the phone does not disturb the Mac. The Mac takes the pane
+/// back when someone types or takes over there; the pane then shows the
+/// Mac's grid under an in-use notice until this device takes over again,
+/// by its button or by typing. Keys go through the seat as
 /// bytes this device encodes from its own emulator's modes, which also
 /// works for a pane not open on the Mac.
 @Reducer
@@ -62,6 +64,10 @@ struct TerminalStreamFeature {
     /// does the pane's grid differs from `seat` without the Mac having
     /// taken the pane, so the in-use notice stays away.
     var isSeatSizePending = false
+    /// The pane has been at this device's size since the stream opened.
+    /// Until then a pane at the Mac's size is one this device only looks
+    /// at, not one the Mac took from it.
+    var hasHeldPaneSize = false
 
     var outbox: [IPC.TerminalInputEvent] = []
     var isFlushScheduled = false
@@ -120,15 +126,24 @@ struct TerminalStreamFeature {
     /// keyboard coming up does not blink it off and on.
     var holdsPaneSize: Bool { isFittedToDevice || isSeatSizePending }
 
-    /// The Mac has the pane at its size although this device has a seat:
-    /// someone typed or took over there. The pane shows the Mac's grid
-    /// under the in-use notice until this device takes over again.
-    var isInUseOnMac: Bool {
+    /// The pane is at another size than this device's, and not on its way
+    /// to this device's.
+    private var isAtMacSize: Bool {
       guard typesThroughSeat, isAttachedWithSeat, phase == .live, !isSeatSizePending, let seat, let grid else {
         return false
       }
       return grid != seat
     }
+
+    /// The Mac took the pane back from this device: someone typed or took
+    /// over there. The pane shows the Mac's grid under the in-use notice
+    /// until this device takes over again.
+    var isInUseOnMac: Bool { isAtMacSize && hasHeldPaneSize }
+
+    /// This device opened the pane and has not typed in it: it shows the
+    /// Mac's layout, as it is on the Mac, until a key or Fit takes it
+    /// over (D68).
+    var isShowingMacLayout: Bool { isAtMacSize && !hasHeldPaneSize }
 
     /// Keys go out only over a live connection to a pane still running.
     var canSendInput: Bool {
@@ -649,7 +664,11 @@ struct TerminalStreamFeature {
     guard state.isConnected else { return .none }
     if case .exited = state.phase { return .none }
     state.isAttached = true
+    // A stream that dropped while the pane was this device's takes it
+    // straight back: the user was typing here.
+    let reclaims = state.holdsPaneSize
     state.isSeatSizePending = false
+    state.hasHeldPaneSize = reclaims
     if state.grid == nil {
       state.phase = .connecting
     } else if state.phase != .live {
@@ -659,11 +678,9 @@ struct TerminalStreamFeature {
     let paneID = state.paneID
     let seat = state.typesThroughSeat ? state.seat.map { IPC.TerminalGridSize(cols: $0.cols, rows: $0.rows) } : nil
     state.isAttachedWithSeat = seat != nil
+    let claim: IPC.TerminalSizeClaim? = seat == nil ? nil : reclaims ? .now : .auto
     return .run { send in
-      // `.now`: opening the pane here is using it here, so it takes this
-      // device's size at once. The Mac shows an in-use notice meanwhile
-      // and takes the pane back when someone types or takes over there.
-      let frames = try await attachStream(paneID, seat, seat == nil ? nil : .now)
+      let frames = try await attachStream(paneID, seat, claim)
       for try await frame in frames {
         await send(.frameReceived(frame))
       }
@@ -710,6 +727,7 @@ struct TerminalStreamFeature {
   /// pane's grid is this device's.
   private func sizeSettled(_ state: inout State) -> Effect<Action> {
     guard state.isFittedToDevice else { return .none }
+    state.hasHeldPaneSize = true
     var effects: [Effect<Action>] = []
     if state.isTakingOver {
       state.isTakingOver = false
