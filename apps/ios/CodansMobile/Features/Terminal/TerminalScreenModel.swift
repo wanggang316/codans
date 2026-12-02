@@ -56,6 +56,7 @@ final class TerminalScreenModel {
     if let terminalView { return terminalView }
     let view = MirrorTerminalView(cols: cols, rows: rows, font: Self.font)
     view.onProgramScroll = { [weak self] rows, wheel in self?.onProgramScroll?(rows, wheel) }
+    view.pasteHandler = { [weak self] in self?.pasteHandler?() }
     terminalView = view
     return view
   }
@@ -64,6 +65,10 @@ final class TerminalScreenModel {
   /// program's wheel report when it tracks the mouse (see
   /// `TerminalProgramScroll`).
   @ObservationIgnored var onProgramScroll: ((Int, String?) -> Void)?
+
+  /// Asked when the screen's edit menu opens: what Paste does with the
+  /// pasteboard's text, or nil (no Paste) while the device may not type.
+  @ObservationIgnored var pasteHandler: (() -> ((String) -> Void)?)?
 
   var hasView: Bool { terminalView != nil }
 

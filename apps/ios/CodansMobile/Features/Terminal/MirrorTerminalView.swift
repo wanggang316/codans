@@ -14,7 +14,7 @@ import UIKit
 /// re-derives the grid. `TerminalView.resize(cols:rows:)` and font changes
 /// are off limits while streaming — both soft-reset the terminal, dropping
 /// the modes and scroll region the Mac's bytes set up.
-final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
+final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
   private(set) var gridCols: Int
   private(set) var gridRows: Int
   /// Called when the scrollback position moves: `true` while the view
@@ -39,6 +39,17 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
   /// Set while `wheelReport` asks SwiftTerm to encode a report, so `send`
   /// keeps the bytes instead of dropping them.
   private var capturedReport: [UInt8]?
+
+  /// Asked when the edit menu opens: what Paste does with the pasteboard's
+  /// text, or nil while the device may not type.
+  var pasteHandler: (() -> ((String) -> Void)?)?
+  private let selectPress = UILongPressGestureRecognizer()
+  private let selectDoubleTap = UITapGestureRecognizer()
+  private let deselectTap = UITapGestureRecognizer()
+  private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+  /// The word a long press started on; a drag extends the selection from
+  /// it.
+  private var selectionAnchor: TerminalTextSelection.Span?
 
   /// Fraction of a cell added to the pinned bounds.
   private static let slack: CGFloat = 0.25
@@ -67,6 +78,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
     programPan.delegate = self
     programPan.maximumNumberOfTouches = 1
     addGestureRecognizer(programPan)
+    installSelectionGestures()
     isReady = true
     setGrid(cols: cols, rows: rows)
   }
@@ -158,12 +170,14 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
     guard let outer = ancestor as? UIScrollView, outer !== outerScrollView else { return }
     outerScrollView = outer
     outer.panGestureRecognizer.require(toFail: programPan)
+    outer.panGestureRecognizer.require(toFail: selectPress)
   }
 
   /// A vertical swipe over a full-screen program, unless the zoomed
   /// viewport itself still has room to move that way: the viewport pans to
   /// its edge first, as nested scroll views do.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === deselectTap { return hasActiveSelection }
     guard gestureRecognizer === programPan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
     guard showsFullScreenProgram, onProgramScroll != nil, !hasActiveSelection else { return false }
     let velocity = programPan.velocity(in: self)
@@ -183,7 +197,11 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
   ) -> Bool {
     // This view's own scroll pan has nothing to scroll on the alternate
     // screen, but would still claim the touch.
-    gestureRecognizer === programPan && other === panGestureRecognizer
+    if gestureRecognizer === programPan { return other === panGestureRecognizer }
+    // The selection gestures ride along with SwiftTerm's own taps and the
+    // screen's tap.
+    return gestureRecognizer === selectDoubleTap || gestureRecognizer === deselectTap
+      || (gestureRecognizer === selectPress && other is UILongPressGestureRecognizer)
   }
 
   @objc private func programPanned() {
@@ -255,6 +273,141 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     stopProgramMomentum()
     super.touchesBegan(touches, with: event)
+  }
+
+  // MARK: - Selecting and copying
+
+  /// SwiftTerm selects a word on a double tap and offers Copy through the
+  /// responder chain, which needs the view to be first responder; this one
+  /// never is (the keyboard belongs to `TerminalInputView`). So the
+  /// selection gets its own gestures and an edit menu that needs no
+  /// responder: a long press selects the word under the finger and a drag
+  /// extends it, a double tap selects a word, and lifting offers Copy.
+  private func installSelectionGestures() {
+    selectPress.addTarget(self, action: #selector(selectPressed))
+    selectPress.minimumPressDuration = 0.4
+    selectPress.delegate = self
+    addGestureRecognizer(selectPress)
+    // A press that became a selection must not also scroll.
+    panGestureRecognizer.require(toFail: selectPress)
+    programPan.require(toFail: selectPress)
+
+    selectDoubleTap.addTarget(self, action: #selector(selectDoubleTapped))
+    selectDoubleTap.numberOfTapsRequired = 2
+    selectDoubleTap.delegate = self
+    addGestureRecognizer(selectDoubleTap)
+
+    deselectTap.addTarget(self, action: #selector(deselectTapped))
+    deselectTap.delegate = self
+    deselectTap.require(toFail: selectDoubleTap)
+    // A tap has no time limit: lifting after a long press would count as
+    // one and clear what the press just selected.
+    deselectTap.require(toFail: selectPress)
+    addGestureRecognizer(deselectTap)
+
+    addInteraction(editMenu)
+  }
+
+  /// The cell under a point of this view, as a buffer position: the view
+  /// scrolls over the whole buffer, so its rows count from the top of the
+  /// scrollback.
+  private func cell(at point: CGPoint) -> (col: Int, row: Int) {
+    let cell = cellSize
+    let terminal = getTerminal()
+    let col = min(max(Int(point.x / cell.width), 0), terminal.cols - 1)
+    return (col, max(Int(point.y / cell.height), 0))
+  }
+
+  /// The characters of a buffer row that is on screen.
+  private func characters(inRow row: Int) -> [Character] {
+    let terminal = getTerminal()
+    let screenRow = row - terminal.getTopVisibleRow()
+    return (0..<terminal.cols).map { terminal.getCharacter(col: $0, row: screenRow) ?? " " }
+  }
+
+  @objc private func selectPressed() {
+    let point = selectPress.location(in: self)
+    let (col, row) = cell(at: point)
+    switch selectPress.state {
+    case .began:
+      stopProgramMomentum()
+      selectionAnchor = TerminalTextSelection.word(at: col, in: characters(inRow: row), row: row)
+      // A press on empty space selects nothing and still offers the menu
+      // (Paste, Select All).
+      if let selectionAnchor { select(selectionAnchor) } else { clearSelection() }
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    case .changed:
+      guard let anchor = selectionAnchor else { return }
+      select(anchor.extended(toCol: col, row: row))
+    case .ended:
+      selectionAnchor = nil
+      presentEditMenu(at: point)
+    case .cancelled, .failed:
+      selectionAnchor = nil
+      clearSelection()
+    default:
+      break
+    }
+  }
+
+  /// SwiftTerm's selection ends before its end cell.
+  private func select(_ span: TerminalTextSelection.Span) {
+    setSelectionRange(
+      start: Position(col: span.start.col, row: span.start.row),
+      end: Position(col: span.end.col + 1, row: span.end.row))
+    setNeedsDisplay()
+  }
+
+  /// SwiftTerm has selected the word by now; only the menu is missing.
+  @objc private func selectDoubleTapped() {
+    let point = selectDoubleTap.location(in: self)
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.hasActiveSelection else { return }
+      self.presentEditMenu(at: point)
+    }
+  }
+
+  @objc private func deselectTapped() {
+    clearSelection()
+    editMenu.dismissMenu()
+    setNeedsDisplay()
+  }
+
+  private func presentEditMenu(at point: CGPoint) {
+    editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+  }
+
+  func editMenuInteraction(
+    _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+    suggestedActions: [UIMenuElement]
+  ) -> UIMenu? {
+    var actions: [UIAction] = []
+    if let text = getSelection(), !text.isEmpty {
+      actions.append(UIAction(title: "Copy") { [weak self] _ in self?.copySelection() })
+    }
+    if let paste = pasteHandler?(), UIPasteboard.general.hasStrings {
+      actions.append(
+        UIAction(title: "Paste") { [weak self] _ in
+          self?.clearSelection()
+          if let text = UIPasteboard.general.string, !text.isEmpty { paste(text) }
+        })
+    }
+    actions.append(
+      UIAction(title: "Select All") { [weak self] _ in
+        guard let self else { return }
+        self.selectAll(nil)
+        self.setNeedsDisplay()
+        DispatchQueue.main.async { self.presentEditMenu(at: configuration.sourcePoint) }
+      })
+    return UIMenu(children: actions)
+  }
+
+  private func copySelection() {
+    guard let text = getSelection(), !text.isEmpty else { return }
+    UIPasteboard.general.string = text
+    clearSelection()
+    setNeedsDisplay()
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
   }
 
   // MARK: - Fixed grid
