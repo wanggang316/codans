@@ -70,6 +70,58 @@ struct RemoteRelayTests {
   }
 
   @Test
+  func controlMessagesAreTheJSONTheRelayReads() throws {
+    #expect(RemoteRelay.stateMessage(.sleeping) == #"{"type":"state","state":"sleeping"}"#)
+    #expect(RemoteRelay.stateMessage(.disabled) == #"{"type":"state","state":"disabled"}"#)
+    #expect(
+      RemoteRelay.rejectMessage(session: "wIBdABfYTK7_2kk2YvL52g", reason: .gatewayDown)
+        == #"{"type":"reject","session":"wIBdABfYTK7_2kk2YvL52g","reason":"gateway_down"}"#)
+    // Only IDs the relay could have issued are echoed into JSON.
+    #expect(RemoteRelay.rejectMessage(session: #"a","type":"tokens"#, reason: .gatewayDown) == nil)
+    #expect(RemoteRelay.rejectMessage(session: "", reason: .gatewayDown) == nil)
+  }
+
+  @Test
+  func aRefusedUpgradeIsReadFromItsStatusAndHeaders() {
+    typealias Refusal = RelayLoopbackBridge.Refusal
+    #expect(
+      Refusal.from(
+        status: 404, reasonHeader: "mac_sleeping", lastSeenHeader: "1700000000", closeCode: nil, closeReason: nil)
+        == Refusal(code: 404, reason: .macSleeping, lastSeen: Date(timeIntervalSince1970: 1_700_000_000)))
+    // A relay that predates the reasons, and a reason this build does not know.
+    #expect(
+      Refusal.from(status: 403, reasonHeader: nil, lastSeenHeader: nil, closeCode: nil, closeReason: nil)
+        == Refusal(code: 403))
+    #expect(
+      Refusal.from(status: 404, reasonHeader: "moved", lastSeenHeader: "soon", closeCode: nil, closeReason: nil)
+        == Refusal(code: 404))
+    // No HTTP answer at all.
+    #expect(
+      Refusal.from(status: nil, reasonHeader: nil, lastSeenHeader: nil, closeCode: nil, closeReason: nil)
+        == Refusal(code: RelayLoopbackBridge.unreachable))
+  }
+
+  @Test
+  func anAcceptedSessionIsARefusalOnlyWhenTheMacDidNotTakeIt() {
+    typealias Refusal = RelayLoopbackBridge.Refusal
+    #expect(
+      Refusal.from(status: 101, reasonHeader: nil, lastSeenHeader: nil, closeCode: 4503, closeReason: "gateway_down")
+        == Refusal(code: 4503, reason: .gatewayDown))
+    #expect(
+      Refusal.from(status: 101, reasonHeader: nil, lastSeenHeader: nil, closeCode: 4503, closeReason: "refused")
+        == Refusal(code: 4503))
+    #expect(
+      Refusal.from(status: 101, reasonHeader: nil, lastSeenHeader: nil, closeCode: 4504, closeReason: "gateway_down")
+        == Refusal(code: 4504))
+    // An ordinary end of a session that ran.
+    #expect(
+      Refusal.from(status: 101, reasonHeader: nil, lastSeenHeader: nil, closeCode: 1000, closeReason: "peer closed")
+        == nil)
+    #expect(
+      Refusal.from(status: 101, reasonHeader: nil, lastSeenHeader: nil, closeCode: nil, closeReason: nil) == nil)
+  }
+
+  @Test
   func pairingCodesCarryTheRelayAndOlderCodesStillDecode() throws {
     let relay = RemoteRelayCoordinates(url: "wss://relay.example.dev", macID: "wIBdABfYTK7_2kk2YvL52g")
     let payload = PairingPayload(

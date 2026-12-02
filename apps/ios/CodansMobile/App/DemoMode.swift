@@ -192,13 +192,14 @@ enum DemoMode {
           }
           return RemoteSession(
             info: RemoteSessionInfo(
-              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive,
-              protocolMinor: protocolMinor),
+              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive, protocolMinor: protocolMinor),
             events: events)
         },
         // The demo gateway has no relay.
         connectRelay: { gateway, _ in throw RemoteFailure.macNotFound(gateway.displayName) },
         disconnect: {},
+        isReachable: { true },
+        isReachableOnLAN: { _, _ in false },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
         sendInput: { _, _ in },
         sendKey: { _, _ in },

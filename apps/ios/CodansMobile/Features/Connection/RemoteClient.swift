@@ -69,6 +69,15 @@ nonisolated struct RemoteClient: Sendable {
     @Sendable (_ gateway: PairedGateway, _ credential: RemoteTLS.PSKCredential) async throws -> RemoteSession
   /// Closes both connections. Idempotent.
   var disconnect: @Sendable () async -> Void
+  /// Whether the Mac still answers on the control connection: one
+  /// `system.ping` with a short timeout. False without a session.
+  var isReachable: @Sendable () async -> Bool
+  /// Whether the Mac answers on the local network right now: Bonjour finds
+  /// it and one TLS-PSK handshake completes, on a connection closed again
+  /// at once. The current session is left alone. Asked while a session
+  /// runs through the relay, to learn when the LAN is worth returning to.
+  var isReachableOnLAN:
+    @Sendable (_ gateway: PairedGateway, _ credential: RemoteTLS.PSKCredential) async -> Bool
   /// `pane.read` with `tail` lines of plain text.
   var readPane: @Sendable (_ paneID: String, _ tail: Int) async throws -> String
   var sendInput: @Sendable (_ paneID: String, _ text: String) async throws -> Void
@@ -143,6 +152,13 @@ nonisolated extension RemoteClient: DependencyKey {
       connect: { try await sessions.connect($0, endpoints: $1, credential: $2) },
       connectRelay: { try await sessions.connectRelay($0, credential: $1) },
       disconnect: { await sessions.disconnect() },
+      isReachable: { await sessions.isReachable() },
+      isReachableOnLAN: { gateway, credential in
+        guard !DemoMode.forcesRelay,
+          let endpoints = try? await GatewayDiscovery.resolve(gateway, timeout: .milliseconds(1500))
+        else { return false }
+        return await LiveRemoteSessions.answersHandshake(endpoints, credential: credential)
+      },
       readPane: { paneID, tail in try await retryingOnce { try await sessions.readPane(paneID, tail: tail) } },
       sendInput: { try await sessions.sendInput($0, text: $1) },
       sendKey: { try await sessions.sendKey($0, key: $1) },
@@ -168,6 +184,8 @@ nonisolated extension RemoteClient: DependencyKey {
     connect: unimplemented("RemoteClient.connect"),
     connectRelay: unimplemented("RemoteClient.connectRelay"),
     disconnect: unimplemented("RemoteClient.disconnect"),
+    isReachable: unimplemented("RemoteClient.isReachable", placeholder: false),
+    isReachableOnLAN: unimplemented("RemoteClient.isReachableOnLAN", placeholder: false),
     readPane: unimplemented("RemoteClient.readPane"),
     sendInput: unimplemented("RemoteClient.sendInput"),
     sendKey: unimplemented("RemoteClient.sendKey"),
@@ -249,7 +267,15 @@ private actor LiveRemoteSessions {
       let refusal = bridge.lastRefusal
       bridge.stop()
       if relayBridge === bridge { relayBridge = nil }
-      throw RemoteFailure.relayRefusal(refusal, gateway: gateway) ?? error
+      try Task.checkCancellation()
+      if let failure = RemoteFailure.relayRefusal(refusal, gateway: gateway) { throw failure }
+      // The relay carried the session and it still broke before the Mac's
+      // TLS answer. Through the loopback bridge that is a dropped socket,
+      // never the Mac saying no to this device.
+      if case RemoteHandshake.HandshakeError.transport = error {
+        throw RemoteFailure(.other, "The relay connection to \(gateway.displayName) was interrupted.")
+      }
+      throw error
     }
   }
 
@@ -258,9 +284,7 @@ private actor LiveRemoteSessions {
     route: RemoteSessionInfo.Route
   ) async throws -> RemoteSession {
     let hello = HelloRequest(clientVersion: Self.clientVersion, clientBinary: "codans-mobile")
-    // A stale advertisement never answers, so with several candidates each
-    // gets a shorter handshake budget before moving on to the next.
-    let budget: Duration = candidates.count > 1 ? .seconds(5) : RemoteHandshake.defaultTimeout
+    let budget = Self.handshakeBudget(candidates: candidates.count, route: route, hasRelay: gateway.relay != nil)
     var control: RemoteRPCClient?
     var endpoint: NWEndpoint?
     var lastError: Error = RemoteFailure.macNotFound(gateway.displayName)
@@ -304,6 +328,46 @@ private actor LiveRemoteSessions {
       ),
       events: stream
     )
+  }
+
+  /// How long one candidate's handshake may take.
+  ///
+  /// - Through the relay: a little longer than the relay waits for the Mac
+  ///   (`RemoteRelay.sessionTimeout`), so its answer ("the Mac did not take
+  ///   the session") arrives before this side gives up and can be shown.
+  /// - On the LAN with a relay to fall back on: short. A LAN handshake
+  ///   takes well under a second, and a candidate that does not answer (a
+  ///   stale advertisement, a guest network that isolates its clients, a
+  ///   sleep proxy answering for a sleeping Mac) must leave the relay its
+  ///   share of the attempt.
+  /// - Several LAN candidates: a stale advertisement never answers, so each
+  ///   gets a shorter budget before moving on to the next.
+  static func handshakeBudget(candidates: Int, route: RemoteSessionInfo.Route, hasRelay: Bool) -> Duration {
+    if route == .relay { return .seconds(RemoteRelay.sessionTimeout + 1) }
+    if hasRelay { return .seconds(candidates > 1 ? 2 : 4) }
+    return candidates > 1 ? .seconds(5) : RemoteHandshake.defaultTimeout
+  }
+
+  func isReachable() async -> Bool {
+    guard let control else { return false }
+    return await Self.answersPing(control)
+  }
+
+  /// Whether any of `candidates` completes a handshake within a couple of
+  /// seconds. A Bonjour record alone does not count: a sleep proxy or a
+  /// stale record advertises a Mac that would never answer, and leaving a
+  /// working relay session for it would only come straight back.
+  static func answersHandshake(_ candidates: [NWEndpoint], credential: RemoteTLS.PSKCredential) async -> Bool {
+    let hello = HelloRequest(clientVersion: clientVersion, clientBinary: "codans-mobile")
+    for candidate in candidates.prefix(2) {
+      guard
+        let probe = try? await RemoteRPCClient.connect(
+          to: candidate, credential: credential, hello: hello, timeout: .seconds(2))
+      else { continue }
+      await probe.close()
+      return true
+    }
+    return false
   }
 
   func disconnect() async {

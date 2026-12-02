@@ -9,9 +9,9 @@ import os
 /// handshake and everything after it run end to end through the relay
 /// (design doc D56).
 ///
-/// The relay answers a refused session with an HTTP status before the
-/// WebSocket upgrade; the bridge keeps the last one, because to the TLS
-/// connection it only looks like a dropped socket.
+/// The relay answers a refused session with an HTTP status (and a reason
+/// header) before the WebSocket upgrade; the bridge keeps the last one,
+/// because to the TLS connection it only looks like a dropped socket.
 public final class RelayLoopbackBridge: @unchecked Sendable {
   private let relay: RemoteRelayCoordinates
   private let token: String
@@ -23,7 +23,7 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
   private struct State {
     var listener: NWListener?
     var pipes: [ObjectIdentifier: RelayPipe] = [:]
-    var lastRefusal: Int?
+    var lastRefusal: Refusal?
     var stopped = false
   }
 
@@ -33,10 +33,57 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
     self.urlSession = urlSession
   }
 
-  /// The HTTP status of the most recent refused relay session (403 not
-  /// allowed, 404 Mac offline, 429 rate limited), nil when none was
-  /// refused. Cleared by every new session.
-  public var lastRefusal: Int? { state.withLock { $0.lastRefusal } }
+  /// Why a relay session did not carry a connection.
+  public struct Refusal: Equatable, Sendable {
+    /// The HTTP status the relay refused the upgrade with (403 not
+    /// allowed, 404 Mac away, 429 rate limited), the close code it ended an
+    /// accepted session with because the Mac did not take it (4502
+    /// unreachable, 4503 rejected, 4504 no answer), or `unreachable` when
+    /// the relay itself never answered.
+    public var code: Int
+    /// The relay's own word for it; nil from a relay that sends none.
+    public var reason: RemoteRelay.RefusalReason?
+    /// When the Mac was last on the relay, if the relay said.
+    public var lastSeen: Date?
+
+    public init(code: Int, reason: RemoteRelay.RefusalReason? = nil, lastSeen: Date? = nil) {
+      self.code = code
+      self.reason = reason
+      self.lastSeen = lastSeen
+    }
+
+    /// Reads a finished session: `status` and the two header values from
+    /// the upgrade's HTTP response (nil without one), `closeCode` and
+    /// `closeReason` from the relay's close frame. Nil when the relay
+    /// refused nothing.
+    public static func from(
+      status: Int?, reasonHeader: String?, lastSeenHeader: String?, closeCode: Int?, closeReason: String?
+    ) -> Refusal? {
+      guard let status else { return Refusal(code: RelayLoopbackBridge.unreachable) }
+      guard status == 101 else {
+        return Refusal(
+          code: status,
+          reason: reasonHeader.flatMap(RemoteRelay.RefusalReason.init(rawValue:)),
+          lastSeen: lastSeenHeader.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)))
+      }
+      guard let closeCode, RelayLoopbackBridge.macCloseCodes.contains(closeCode) else { return nil }
+      return Refusal(
+        code: closeCode,
+        reason: closeCode == RemoteRelay.macRefusedCloseCode
+          ? closeReason.flatMap(RemoteRelay.RefusalReason.init(rawValue:)) : nil)
+    }
+  }
+
+  /// Why the most recent relay session did not carry a connection, nil
+  /// when none failed that way. Cleared by every new session.
+  public var lastRefusal: Refusal? { state.withLock { $0.lastRefusal } }
+
+  /// `lastRefusal` when the relay gave no HTTP answer at all: no network,
+  /// DNS or TLS failure, or the relay is down.
+  public static let unreachable = 0
+
+  /// The close codes the relay uses when the Mac does not take a session.
+  public static let macCloseCodes: ClosedRange<Int> = 4500...4599
 
   /// Starts listening and returns the loopback endpoint to dial.
   public func start() async throws -> NWEndpoint {
@@ -99,14 +146,20 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
       connection.cancel()
       return
     }
-    pipe.start { [weak self] in
-      let status = (socket.response as? HTTPURLResponse)?.statusCode
+    pipe.start { [weak self, weak pipe] in
+      let response = socket.response as? HTTPURLResponse
+      let refusal = Refusal.from(
+        status: response?.statusCode,
+        reasonHeader: response?.value(forHTTPHeaderField: RemoteRelay.reasonHeader),
+        lastSeenHeader: response?.value(forHTTPHeaderField: RemoteRelay.lastSeenHeader),
+        closeCode: pipe?.relayCloseCode, closeReason: pipe?.relayCloseReason)
       self?.state.withLock { state in
         state.pipes[key] = nil
-        if let status, status != 101 { state.lastRefusal = status }
+        if let refusal { state.lastRefusal = refusal }
       }
-      if let status, status != 101 {
-        self?.logger.notice("relay refused a session: HTTP \(status, privacy: .public)")
+      if let refusal {
+        self?.logger.notice(
+          "relay session failed: \(refusal.code, privacy: .public) \(refusal.reason?.rawValue ?? "-", privacy: .public)")
       }
     }
   }
