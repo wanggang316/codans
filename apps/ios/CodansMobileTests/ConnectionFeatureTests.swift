@@ -351,8 +351,11 @@ struct ConnectionFeatureTests {
     #expect(store.state.phase == .live)
     #expect(store.state.session?.route == .relay)
 
+    // No heartbeat after the last step: the probe's yes ends the relayed
+    // session, so nothing sent on its stream would arrive.
     isHome.setValue(true)
-    await Self.pass(ConnectionFeature.lanProbeInterval, clock: clock, feed: relayFeed, store: store)
+    await Self.pass(.seconds(30), clock: clock, feed: relayFeed, store: store)
+    await clock.advance(by: ConnectionFeature.lanProbeInterval - .seconds(30))
     await store.receive(\.lanBecameReachable) {
       $0.phase = .discovering
     }

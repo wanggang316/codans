@@ -192,8 +192,7 @@ enum DemoMode {
           }
           return RemoteSession(
             info: RemoteSessionInfo(
-              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive,
-              protocolMinor: protocolMinor),
+              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive, protocolMinor: protocolMinor),
             events: events)
         },
         // The demo gateway has no relay.
