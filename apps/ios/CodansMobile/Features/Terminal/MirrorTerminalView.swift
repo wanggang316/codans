@@ -181,7 +181,10 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     guard showsFullScreenProgram, onProgramScroll != nil, !hasActiveSelection else { return false }
     let velocity = programPan.velocity(in: self)
     guard abs(velocity.y) > abs(velocity.x) else { return false }
-    if let outer = outerScrollView {
+    // With the keyboard up the grid is taller than the view by design
+    // (D69) and the viewport rests on the cursor's rows: a swipe there is
+    // for the program, not for the rows the keyboard covers.
+    if let outer = outerScrollView, !SoftwareKeyboard.shared.isUp {
       let top = -outer.adjustedContentInset.top
       let bottom = max(top, outer.contentSize.height - outer.bounds.height + outer.adjustedContentInset.bottom)
       let offset = outer.contentOffset.y
