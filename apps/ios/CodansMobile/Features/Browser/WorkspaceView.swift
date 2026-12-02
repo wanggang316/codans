@@ -114,6 +114,15 @@ struct WorkspaceView: View {
       followSelection()
       resolvePane()
     }
+    .onChange(of: store.browser.openedTerminal) { _, opened in
+      guard let opened else { return }
+      store.send(.browser(.openedTerminalHandled))
+      // Only where the person still is: they may have moved on meanwhile.
+      guard opened.worktreeID == selectedWorktreeID else { return }
+      paneMemory.remember(pane: opened.paneID, inWorktree: opened.worktreeID)
+      pendingPaneID = opened.paneID
+      selectPendingPane()
+    }
     .onChange(of: health.isLive) { _, isLive in
       if isLive, wasDropped { reconnects += 1 }
       wasDropped = !isLive && (wasLive || wasDropped)
@@ -146,12 +155,7 @@ struct WorkspaceView: View {
           }
       }
     } else if let found = store.browser.worktree(id: selectedWorktreeID) {
-      StateView(
-        symbol: "terminal",
-        title: "No terminals",
-        message: "\(found.worktree.name) has no open terminals on your Mac."
-      )
-      .navigationTitle(found.worktree.name)
+      noTerminals(in: found.worktree, project: found.project)
     } else if store.browser.hierarchy == nil {
       // Nothing has arrived yet, so no selection can resolve: say what the
       // connection is doing instead of an empty page that never fills.
@@ -165,6 +169,28 @@ struct WorkspaceView: View {
         title: "Choose a worktree",
         message: "Its terminal opens here, on the pane you last looked at.")
     }
+  }
+
+  /// A worktree with nothing open on the Mac. A device that may type can
+  /// open its first terminal from here instead of walking to the Mac.
+  private func noTerminals(in worktree: IPC.WorktreeSummary, project: IPC.ProjectSummary) -> some View {
+    let browser = store.browser
+    let isOpening = browser.openingTerminalInWorktree == worktree.id
+    let failure = browser.openTerminalFailure.flatMap { $0.worktreeID == worktree.id ? $0.message : nil }
+    let canOpen = canCompose && store.connection.supportsLiveTerminal
+    return StateView(
+      symbol: "terminal",
+      title: "No terminals",
+      message: failure ?? "\(worktree.name) has no open terminals on your Mac.",
+      status: isOpening ? "Opening a terminal…" : nil,
+      primary: canOpen && !isOpening
+        ? .init("New Terminal", identifier: "worktree-new-terminal") {
+          store.send(.browser(.newTerminalTapped(projectID: project.id, worktreeID: worktree.id)))
+        } : nil
+    )
+    .disabled(!health.isLive)
+    .navigationTitle(worktree.name)
+    .navigationBarTitleDisplayMode(.inline)
   }
 
   // MARK: - Selection

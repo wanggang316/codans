@@ -10,6 +10,13 @@ struct BrowserFeature {
   @ObservableState
   struct State: Equatable {
     var hierarchy: IPC.HierarchySummary?
+    /// The worktree a first terminal is being opened in.
+    var openingTerminalInWorktree: String?
+    /// Why the last attempt to open one failed, by worktree.
+    var openTerminalFailure: OpenTerminalFailure?
+    /// A terminal just opened from here; the view goes to it and reports
+    /// back with `openedTerminalHandled`.
+    var openedTerminal: OpenedTerminal?
 
     var projects: [IPC.ProjectSummary] { hierarchy?.projects ?? [] }
 
@@ -44,12 +51,29 @@ struct BrowserFeature {
     }
   }
 
+  struct OpenedTerminal: Equatable {
+    let worktreeID: String
+    let paneID: String
+  }
+
+  struct OpenTerminalFailure: Equatable {
+    let worktreeID: String
+    let message: String
+  }
+
   enum Action: Equatable {
     case eventReceived(IPC.EventFrame)
     /// The cached tree of the active Mac, shown until the first snapshot.
     case restored(IPC.HierarchySummary?)
     case reset
+    /// Opens a first terminal in a worktree that has none: a new tab with
+    /// a shell at the worktree's root.
+    case newTerminalTapped(projectID: String, worktreeID: String)
+    case newTerminalFinished(worktreeID: String, Result<String, RemoteFailure>)
+    case openedTerminalHandled
   }
+
+  @Dependency(\.remoteClient) var remoteClient
 
   var body: some Reducer<State, Action> {
     Reduce { state, action in
@@ -71,6 +95,34 @@ struct BrowserFeature {
 
       case .reset:
         state = State()
+        return .none
+
+      case .newTerminalTapped(let projectID, let worktreeID):
+        guard state.openingTerminalInWorktree == nil else { return .none }
+        state.openingTerminalInWorktree = worktreeID
+        state.openTerminalFailure = nil
+        // The worktree has no tab or pane to name; only its own IDs count.
+        let location = PaneLocator(projectID: projectID, worktreeID: worktreeID, tabID: "", paneID: "")
+        let createTab = remoteClient.createTab
+        return .run { send in
+          let paneID = try await createTab(location, nil)
+          await send(.newTerminalFinished(worktreeID: worktreeID, .success(paneID)))
+        } catch: { error, send in
+          await send(.newTerminalFinished(worktreeID: worktreeID, .failure(RemoteFailure(error))))
+        }
+
+      case .newTerminalFinished(let worktreeID, .success(let paneID)):
+        state.openingTerminalInWorktree = nil
+        state.openedTerminal = OpenedTerminal(worktreeID: worktreeID, paneID: paneID)
+        return .none
+
+      case .newTerminalFinished(let worktreeID, .failure(let failure)):
+        state.openingTerminalInWorktree = nil
+        state.openTerminalFailure = OpenTerminalFailure(worktreeID: worktreeID, message: failure.message)
+        return .none
+
+      case .openedTerminalHandled:
+        state.openedTerminal = nil
         return .none
       }
     }
