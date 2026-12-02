@@ -14,7 +14,7 @@ import UIKit
 /// re-derives the grid. `TerminalView.resize(cols:rows:)` and font changes
 /// are off limits while streaming — both soft-reset the terminal, dropping
 /// the modes and scroll region the Mac's bytes set up.
-final class MirrorTerminalView: TerminalView {
+final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate {
   private(set) var gridCols: Int
   private(set) var gridRows: Int
   /// Called when the scrollback position moves: `true` while the view
@@ -24,6 +24,21 @@ final class MirrorTerminalView: TerminalView {
   /// UIScrollView adjusts `contentOffset` inside `super.init`, before the
   /// terminal exists.
   private var isReady = false
+
+  /// Called with the rows a swipe over a full-screen program crossed
+  /// (positive toward earlier content) and one wheel report for that
+  /// direction when the program tracks the mouse.
+  var onProgramScroll: ((_ rows: Int, _ wheel: String?) -> Void)?
+  private let programPan = UIPanGestureRecognizer()
+  private var programTravel = TerminalProgramScroll.Travel()
+  private var programMomentum: CADisplayLink?
+  private var programVelocity: CGFloat = 0
+  /// The scroll view that zooms this view, whose pan waits for
+  /// `programPan` to fail.
+  private weak var outerScrollView: UIScrollView?
+  /// Set while `wheelReport` asks SwiftTerm to encode a report, so `send`
+  /// keeps the bytes instead of dropping them.
+  private var capturedReport: [UInt8]?
 
   /// Fraction of a cell added to the pinned bounds.
   private static let slack: CGFloat = 0.25
@@ -48,6 +63,10 @@ final class MirrorTerminalView: TerminalView {
     NotificationCenter.default.addObserver(
       self, selector: #selector(themeDidChange), name: TerminalThemeStore.didChange, object: nil)
     accessibilityIdentifier = "terminal-text"
+    programPan.addTarget(self, action: #selector(programPanned))
+    programPan.delegate = self
+    programPan.maximumNumberOfTouches = 1
+    addGestureRecognizer(programPan)
     isReady = true
     setGrid(cols: cols, rows: rows)
   }
@@ -70,7 +89,12 @@ final class MirrorTerminalView: TerminalView {
   /// CPU. SwiftTerm falls back to CoreGraphics on its own if Metal fails.
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    guard window != nil, !isUsingMetalRenderer else { return }
+    guard window != nil else {
+      stopProgramMomentum()
+      return
+    }
+    deferOuterPan()
+    guard !isUsingMetalRenderer else { return }
     try? setUseMetal(true)
   }
 
@@ -92,7 +116,9 @@ final class MirrorTerminalView: TerminalView {
   /// Replies to queries in the stream (DA, CPR, DSR) and mouse reports.
   /// The Mac's surface already answers the queries; answering again would
   /// type the replies into the shell a second time.
-  override func send(source: Terminal, data: ArraySlice<UInt8>) {}
+  override func send(source: Terminal, data: ArraySlice<UInt8>) {
+    capturedReport?.append(contentsOf: data)
+  }
 
   override var contentOffset: CGPoint {
     didSet { updateFollowingBottom() }
@@ -116,6 +142,119 @@ final class MirrorTerminalView: TerminalView {
   func scrollToLiveBottom() {
     let bottom = max(0, contentSize.height - bounds.height)
     setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+  }
+
+  // MARK: - Scrolling a full-screen program
+
+  /// A full-screen program draws on the alternate screen, which has no
+  /// scrollback: a swipe there would move nothing.
+  private var showsFullScreenProgram: Bool { getTerminal().isCurrentBufferAlternate }
+
+  /// The zooming scroll view's pan waits for `programPan`, which fails at
+  /// once outside a full-screen program, so both never move together.
+  private func deferOuterPan() {
+    var ancestor = superview
+    while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+    guard let outer = ancestor as? UIScrollView, outer !== outerScrollView else { return }
+    outerScrollView = outer
+    outer.panGestureRecognizer.require(toFail: programPan)
+  }
+
+  /// A vertical swipe over a full-screen program, unless the zoomed
+  /// viewport itself still has room to move that way: the viewport pans to
+  /// its edge first, as nested scroll views do.
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === programPan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+    guard showsFullScreenProgram, onProgramScroll != nil, !hasActiveSelection else { return false }
+    let velocity = programPan.velocity(in: self)
+    guard abs(velocity.y) > abs(velocity.x) else { return false }
+    if let outer = outerScrollView {
+      let top = -outer.adjustedContentInset.top
+      let bottom = max(top, outer.contentSize.height - outer.bounds.height + outer.adjustedContentInset.bottom)
+      let offset = outer.contentOffset.y
+      // The finger moving down shows what is above.
+      if velocity.y > 0 ? offset > top + 1 : offset < bottom - 1 { return false }
+    }
+    return true
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+  ) -> Bool {
+    // This view's own scroll pan has nothing to scroll on the alternate
+    // screen, but would still claim the touch.
+    gestureRecognizer === programPan && other === panGestureRecognizer
+  }
+
+  @objc private func programPanned() {
+    switch programPan.state {
+    case .began:
+      stopProgramMomentum()
+      programTravel.reset()
+      programPan.setTranslation(.zero, in: self)
+    case .changed:
+      // In this view's own points: the zoom scales the rows with them.
+      scrollProgram(byTravel: programPan.translation(in: self).y)
+      programPan.setTranslation(.zero, in: self)
+    case .ended:
+      startProgramMomentum(velocity: programPan.velocity(in: self).y)
+    default:
+      break
+    }
+  }
+
+  private func scrollProgram(byTravel points: CGFloat) {
+    guard showsFullScreenProgram else {
+      stopProgramMomentum()
+      return
+    }
+    let rows = programTravel.rows(forTravel: points, rowHeight: cellSize.height)
+    guard rows != 0 else { return }
+    onProgramScroll?(rows, wheelReport(up: rows > 0))
+  }
+
+  /// One wheel report at the middle of the screen, in the encoding the
+  /// program asked for; nil when it does not track the mouse, or the
+  /// encoding is not text (X10 beyond column 95).
+  private func wheelReport(up: Bool) -> String? {
+    let terminal = getTerminal()
+    guard terminal.mouseMode != .off else { return nil }
+    let flags = terminal.encodeButton(button: up ? 4 : 5, release: false, shift: false, meta: false, control: false)
+    capturedReport = []
+    terminal.sendEvent(buttonFlags: flags, x: terminal.cols / 2, y: terminal.rows / 2)
+    let report = capturedReport ?? []
+    capturedReport = nil
+    guard !report.isEmpty, report.allSatisfy({ $0 < 0x80 }) else { return nil }
+    return String(bytes: report, encoding: .utf8)
+  }
+
+  /// A flick keeps scrolling and slows down, like a scroll view.
+  private func startProgramMomentum(velocity: CGFloat) {
+    guard abs(velocity) > 150 else { return }
+    programVelocity = velocity
+    let link = CADisplayLink(target: self, selector: #selector(programMomentumTick))
+    link.add(to: .main, forMode: .common)
+    programMomentum = link
+  }
+
+  @objc private func programMomentumTick(_ link: CADisplayLink) {
+    let elapsed = link.targetTimestamp - link.timestamp
+    scrollProgram(byTravel: programVelocity * elapsed)
+    // UIScrollView's normal deceleration rate, per millisecond.
+    programVelocity *= pow(0.998, elapsed * 1000)
+    if abs(programVelocity) < 40 { stopProgramMomentum() }
+  }
+
+  private func stopProgramMomentum() {
+    programMomentum?.invalidate()
+    programMomentum = nil
+    programVelocity = 0
+  }
+
+  /// A touch stops a flick, as it stops a scroll view.
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    stopProgramMomentum()
+    super.touchesBegan(touches, with: event)
   }
 
   // MARK: - Fixed grid

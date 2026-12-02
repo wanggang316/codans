@@ -67,6 +67,9 @@ struct TerminalStreamFeature {
     var isFlushScheduled = false
     var isSending = false
     var modifiers = ModifierLatch()
+    /// Rows swiped over a full-screen program that have not filled a wheel
+    /// notch yet.
+    var scrollCarry = 0
     var composeDraft = ""
     /// Compose text queued or in flight, restored into the draft if its
     /// batch fails.
@@ -223,6 +226,10 @@ struct TerminalStreamFeature {
     case keyPressed(code: String, mods: IPC.TerminalKeyModifiers)
     /// Events sent exactly as given (shortcut panel, paste).
     case eventsRequested([IPC.TerminalInputEvent])
+    /// A swipe over a full-screen program crossed `rows` rows, positive
+    /// toward earlier content; `wheel` is one wheel report for that
+    /// direction when the program tracks the mouse.
+    case programScrolled(rows: Int, wheel: String?)
     case modifierTapped(ModifierLatch.Modifier)
     case composeSubmitted(pressEnter: Bool)
     case flush
@@ -405,7 +412,13 @@ struct TerminalStreamFeature {
         // The Mac had no seat for this pane (an older daemon, say): send the
         // same keys the old way, once, at once.
         state.isSeatUnavailable = true
-        state.outbox.insert(contentsOf: batch, at: 0)
+        // Wheel reports are escape sequences typed as text; the Mac's
+        // surface would strip the escape and type the rest.
+        let retried = batch.filter { event in
+          if case .text(let text) = event { return !text.hasPrefix("\u{1B}") }
+          return true
+        }
+        state.outbox.insert(contentsOf: retried, at: 0)
         return .send(.flush)
 
       case .connectionChanged(let isConnected):
@@ -488,6 +501,15 @@ struct TerminalStreamFeature {
 
       case .eventsRequested(let events):
         guard state.canSendInput, !events.isEmpty else { return .none }
+        return enqueue(events, &state)
+
+      case .programScrolled(let rows, let wheel):
+        guard state.canSendInput else { return .none }
+        // A wheel report is raw bytes, which only a seat types; through the
+        // Mac's surface the swipe is arrow keys.
+        let events = TerminalProgramScroll.events(
+          rows: rows, wheel: state.typesThroughSeat ? wheel : nil, carry: &state.scrollCarry)
+        guard !events.isEmpty else { return .none }
         return enqueue(events, &state)
 
       case .modifierTapped(let modifier):

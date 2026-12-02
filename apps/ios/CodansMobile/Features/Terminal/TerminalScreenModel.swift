@@ -55,9 +55,15 @@ final class TerminalScreenModel {
   var view: MirrorTerminalView {
     if let terminalView { return terminalView }
     let view = MirrorTerminalView(cols: cols, rows: rows, font: Self.font)
+    view.onProgramScroll = { [weak self] rows, wheel in self?.onProgramScroll?(rows, wheel) }
     terminalView = view
     return view
   }
+
+  /// Told the rows a swipe over a full-screen program crossed, with the
+  /// program's wheel report when it tracks the mouse (see
+  /// `TerminalProgramScroll`).
+  @ObservationIgnored var onProgramScroll: ((Int, String?) -> Void)?
 
   var hasView: Bool { terminalView != nil }
 

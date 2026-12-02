@@ -111,6 +111,9 @@ final class TerminalStoreCache {
     store.screen.onSeatSizeChange = { [weak store] cols, rows in
       store?.send(.seatSizeChanged(TerminalStreamFeature.Grid(cols: cols, rows: rows)))
     }
+    store.screen.onProgramScroll = { [weak store] rows, wheel in
+      store?.send(.programScrolled(rows: rows, wheel: wheel))
+    }
     stores[paneID] = store
     return store
   }
