@@ -147,7 +147,7 @@ struct WorkspaceView: View {
       location.worktree.id == selectedWorktreeID
     {
       if store.connection.supportsLiveTerminal {
-        TerminalDetailView(store: store, selectedPaneID: $selectedPaneID)
+        TerminalDetailView(store: store, selectedPaneID: $selectedPaneID, newAgent: openComposerOnSelection)
       } else {
         PaneDetailContainer(store: store, paneID: paneID)
           .safeAreaInset(edge: .top, spacing: 0) {
@@ -186,11 +186,22 @@ struct WorkspaceView: View {
       primary: canOpen && !isOpening
         ? .init("New Terminal", identifier: "worktree-new-terminal") {
           store.send(.browser(.newTerminalTapped(projectID: project.id, worktreeID: worktree.id)))
-        } : nil
+        } : nil,
+      secondary: canCompose && !isOpening
+        ? .init("New Agent…", identifier: "worktree-new-agent", perform: openComposerOnSelection) : nil
     )
     .disabled(!health.isLive)
     .navigationTitle(worktree.name)
     .navigationBarTitleDisplayMode(.inline)
+  }
+
+  /// The composer, aimed at the worktree on screen whatever it was last
+  /// aimed at.
+  private func openComposerOnSelection() {
+    if let found = store.browser.worktree(id: selectedWorktreeID) {
+      store.send(.composer(.targetSelected(.worktree(projectID: found.project.id, worktreeID: found.worktree.id))))
+    }
+    isComposerOpen = true
   }
 
   // MARK: - Selection

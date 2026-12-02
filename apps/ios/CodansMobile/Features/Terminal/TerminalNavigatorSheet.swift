@@ -120,6 +120,8 @@ struct TerminalNavigatorSheet: View {
   let canManage: Bool
   let select: (String) -> Void
   let newTab: () -> Void
+  /// Opens the composer on this worktree, to start an agent in a new tab.
+  let newAgent: () -> Void
   let split: (SplitDirection) -> Void
   let rename: () -> Void
   let openOnMac: () -> Void
@@ -187,6 +189,10 @@ struct TerminalNavigatorSheet: View {
   private var actions: some View {
     VStack(alignment: .leading, spacing: Theme.Space.xs) {
       NavigatorSectionTitle(text: "Actions")
+      NavigatorCard {
+        NavigatorActionRow(title: "New Agent…", symbol: "sparkles") { dismissThen(newAgent) }
+          .accessibilityIdentifier("navigator-new-agent")
+      }
       HStack(spacing: Theme.Space.xs) {
         NavigatorTile(title: "New Tab", symbol: "plus.square.on.square") { dismissThen(newTab) }
         NavigatorTile(title: "Split Right", symbol: "rectangle.split.2x1") { dismissThen { split(.right) } }
