@@ -151,14 +151,30 @@ final class TerminalStreamRegistry {
   /// seat's grid and not at the Mac's. Matching a seat's grid keeps a
   /// moment of the Mac's own resizing (a split drag, say) from reading as
   /// a device's.
+  ///
+  /// A device that changes its seat's grid (its keyboard came up, it was
+  /// rotated) asks for a grid the PTY takes a moment later. The PTY is
+  /// then still at the grid the pane shows as the device's, so the pane
+  /// stays sized for the device rather than blinking its notice off and
+  /// on around every such change.
   private func refreshSizing(_ paneID: PaneID) {
     let atSeatGrid: (Entry, PaneStreamSession.GridSize) -> Bool = { entry, pty in
       entry.paneID == paneID && entry.seatSize.map { Int(pty.cols) == $0.cols && Int(pty.rows) == $0.rows } == true
     }
-    guard let pty = ptyGrids[paneID], let mac = dependencies.gridSize(paneID), pty != mac,
-      let leader = active.values.filter({ atSeatGrid($0, pty) }).max(by: { $0.openedAt < $1.openedAt })
-    else {
+    guard let pty = ptyGrids[paneID], let mac = dependencies.gridSize(paneID), pty != mac else {
       sizing.set(nil, for: paneID)
+      return
+    }
+    guard let leader = active.values.filter({ atSeatGrid($0, pty) }).max(by: { $0.openedAt < $1.openedAt }) else {
+      if var shown = sizing.panes[paneID], shown.cols == Int(pty.cols), shown.rows == Int(pty.rows),
+        active.values.contains(where: { $0.paneID == paneID && $0.seat != nil })
+      {
+        shown.macCols = Int(mac.cols)
+        shown.macRows = Int(mac.rows)
+        sizing.set(shown, for: paneID)
+      } else {
+        sizing.set(nil, for: paneID)
+      }
       return
     }
     sizing.set(
