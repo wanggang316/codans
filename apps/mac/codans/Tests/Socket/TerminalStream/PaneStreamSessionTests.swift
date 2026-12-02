@@ -223,6 +223,62 @@ struct PaneStreamSessionTests {
     #expect(fixture.connection.commands == ["observe:1000"])
   }
 
+  // MARK: - Theme
+
+  private static func theme(background: String) -> IPC.TerminalTheme {
+    IPC.TerminalTheme(background: background, foreground: "#CCCCCC", palette: Array(repeating: "#808080", count: 16))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func themeComesAheadOfEverySnapshot() async throws {
+    var config = PaneStreamSession.Configuration()
+    config.queueLimit = 10
+    let dark = Self.theme(background: "#101010")
+    let fixture = Fixture(configuration: config, theme: dark)
+    fixture.connection.emitObserveState(cols: 80, rows: 24, "")
+    #expect(try #require(await fixture.nextFrame()).payload == .theme(dark))
+    #expect(try #require(await fixture.nextFrame()).payload == .reset(cols: 80, rows: 24, fidelity: .exact))
+
+    // An overflow drops the queue; the fresh snapshot carries the theme again.
+    fixture.connection.emit(.output, "aaaaaa")
+    fixture.connection.emit(.output, "bbbbbb")
+    #expect(await fixture.wait { fixture.connection.commands.count == 2 })
+    fixture.connection.emitObserveState(cols: 80, rows: 24, "")
+    let theme = try #require(await fixture.nextFrame())
+    #expect(theme.payload == .theme(dark))
+    #expect(theme.epoch == 2)
+    #expect(try #require(await fixture.nextFrame()).payload == .reset(cols: 80, rows: 24, fidelity: .exact))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func themeChangeGoesOutOnceAndInOrder() async throws {
+    let dark = Self.theme(background: "#101010")
+    let light = Self.theme(background: "#FAFAFA")
+    let fixture = Fixture(theme: dark)
+    fixture.connection.emitObserveState(cols: 80, rows: 24, "")
+    _ = await fixture.nextFrame()
+    _ = await fixture.nextFrame()
+
+    fixture.connection.emit(.output, "before")
+    await fixture.waitForLiveBytes(6)
+    await fixture.session.themeChanged(light)
+    // Told again without a change: nothing more is queued.
+    await fixture.session.themeChanged(light)
+    fixture.connection.emit(.output, "after")
+    await fixture.waitForLiveBytes(11)
+
+    #expect(try #require(await fixture.nextFrame()).payload == .output(Data("before".utf8)))
+    #expect(try #require(await fixture.nextFrame()).payload == .theme(light))
+    #expect(try #require(await fixture.nextFrame()).payload == .output(Data("after".utf8)))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func streamWithoutAThemeSendsNone() async throws {
+    let fixture = Fixture()
+    fixture.connection.emitObserveState(cols: 80, rows: 24, "")
+    #expect(try #require(await fixture.nextFrame()).payload == .reset(cols: 80, rows: 24, fidelity: .exact))
+  }
+
   @Test
   func requestedSettingsAreClamped() {
     let low = PaneStreamSession.Configuration.clamped(scrollbackRows: -5, coalesceMillis: 1)
@@ -268,6 +324,7 @@ struct PaneStreamSessionTests {
 
     init(
       configuration: PaneStreamSession.Configuration = .init(),
+      theme: IPC.TerminalTheme? = nil,
       gridSize: PaneStreamSession.GridSize? = nil
     ) {
       let ended = self.ended
@@ -275,6 +332,7 @@ struct PaneStreamSessionTests {
         connection: connection,
         configuration: configuration,
         clock: clock,
+        theme: theme,
         gridSize: { gridSize },
         onEnd: { ended.setValue(true) }
       )

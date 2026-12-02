@@ -54,6 +54,8 @@ struct TerminalPaneView: View {
   /// the Mac's grid for an instant before the daemon applies the claim.
   @State private var showsInUseOnMac = false
   @Environment(\.scenePhase) private var scenePhase
+  /// The Mac's terminal colours; reading them here redraws on a change.
+  private var theme: TerminalTheme { TerminalThemeStore.shared.theme }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -71,7 +73,7 @@ struct TerminalPaneView: View {
     // Down into the home indicator area when nothing sits below the
     // screen, but never up under the navigation bar, which keeps the
     // app's appearance.
-    .background(MirrorTerminalView.background.swiftUIColor, ignoresSafeAreaEdges: .bottom)
+    .background(theme.background.color, ignoresSafeAreaEdges: .bottom)
     .task {
       store.screen.replaySeatSize()
       store.send(.task)
@@ -88,7 +90,7 @@ struct TerminalPaneView: View {
   @ViewBuilder
   private var screen: some View {
     ZStack {
-      MirrorTerminalView.background.swiftUIColor
+      theme.background.color
       // Laid out before the first frame, hidden, so the device's grid is
       // known when the stream opens and the Mac can give it a seat.
       TerminalScreen(model: store.screen) {
@@ -104,6 +106,7 @@ struct TerminalPaneView: View {
       case .connecting:
         if store.grid == nil {
           TerminalConnectingView(
+            ink: theme.foreground.color,
             message: store.isConnected ? "Connecting to the terminal…" : connectionStatus ?? "Waiting for your Mac…")
         }
       case .reconnecting:
@@ -113,7 +116,7 @@ struct TerminalPaneView: View {
           .opacity(store.isConnected ? 1 : 0)
           .accessibilityIdentifier("terminal-reconnecting")
       case .failed(let message):
-        TerminalFailedView(message: message) { store.send(.retryAttach) }
+        TerminalFailedView(theme: theme, message: message) { store.send(.retryAttach) }
       case .live, .exited:
         if store.isStale {
           StatusCapsule(symbol: "arrow.triangle.2.circlepath", text: "Reconnecting…", animates: true)
@@ -435,19 +438,21 @@ struct TerminalInputBridge: UIViewRepresentable {
 
 // MARK: - States
 
+/// Drawn straight on the terminal's background, so in its foreground.
 private struct TerminalConnectingView: View {
+  let ink: Color
   let message: String
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       ForEach(0..<6, id: \.self) { row in
         RoundedRectangle(cornerRadius: 3)
-          .fill(.white.opacity(0.08))
+          .fill(ink.opacity(0.08))
           .frame(width: [220, 160, 250, 120, 190, 90][row], height: 10)
       }
       Text(message)
         .font(.footnote)
-        .foregroundStyle(.white.opacity(0.6))
+        .foregroundStyle(ink.opacity(0.6))
         .padding(.top, 6)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -457,7 +462,9 @@ private struct TerminalConnectingView: View {
   }
 }
 
+/// Drawn straight on the terminal's background, so in its foreground.
 private struct TerminalFailedView: View {
+  let theme: TerminalTheme
   let message: String
   let retry: () -> Void
 
@@ -471,11 +478,11 @@ private struct TerminalFailedView: View {
       Text(message)
         .font(.footnote)
         .multilineTextAlignment(.center)
-        .foregroundStyle(.white.opacity(0.7))
+        .foregroundStyle(theme.foreground.color.opacity(0.7))
       Button("Try Again", action: retry)
-        .buttonStyle(.terminal)
+        .buttonStyle(TerminalButtonStyle(fill: theme.foreground.color, label: theme.background.color))
     }
-    .foregroundStyle(.white)
+    .foregroundStyle(theme.foreground.color)
     .padding(24)
     .frame(maxWidth: 320)
   }
@@ -573,8 +580,8 @@ struct TerminalNotice: View {
 
 extension View {
   /// The terminal's counterpart of `InlineBanner`'s card: the same shape
-  /// and padding, dark whatever the app's appearance, since it sits on the
-  /// always-dark screen.
+  /// and padding, dark whatever the app's appearance or the terminal's
+  /// theme, so it stands off any screen it sits on.
   func terminalBanner() -> some View {
     foregroundStyle(.white)
       .padding(.leading, Theme.Space.md)
@@ -588,8 +595,4 @@ extension View {
       }
       .environment(\.colorScheme, .dark)
   }
-}
-
-extension UIColor {
-  var swiftUIColor: Color { Color(uiColor: self) }
 }

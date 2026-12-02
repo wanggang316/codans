@@ -24,6 +24,8 @@ struct TerminalDetailView: View {
   @State private var isRenaming = false
   @State private var renameText = ""
   @State private var closeConfirmation: CloseTarget?
+  /// The Mac's terminal colours; reading them here redraws on a change.
+  private var terminalTheme: TerminalTheme { TerminalThemeStore.shared.theme }
 
   private enum CloseTarget: Identifiable {
     case pane
@@ -233,7 +235,7 @@ struct TerminalDetailView: View {
       .overlay {
         RoundedRectangle(cornerRadius: 2)
           .strokeBorder(
-            isFocused ? Color.white.opacity(0.85) : Color.white.opacity(0.08), lineWidth: isFocused ? 2 : 1
+            terminalTheme.foreground.color.opacity(isFocused ? 0.85 : 0.08), lineWidth: isFocused ? 2 : 1
           )
           .allowsHitTesting(false)
       }
@@ -242,7 +244,7 @@ struct TerminalDetailView: View {
     }
     // Not into the safe area: the navigation bar above keeps the app's
     // appearance.
-    .background(Color.black, ignoresSafeAreaEdges: [])
+    .background(terminalTheme.gap.color, ignoresSafeAreaEdges: [])
   }
 
   // MARK: - Stores
@@ -559,6 +561,7 @@ private struct PaneStrip: View {
 /// A split pane beyond the iPad's live-stream limit.
 private struct PanePlaceholder: View {
   let title: String
+  private var theme: TerminalTheme { TerminalThemeStore.shared.theme }
 
   var body: some View {
     VStack(spacing: 6) {
@@ -569,11 +572,11 @@ private struct PanePlaceholder: View {
         .font(.footnote.weight(.semibold))
       Text("Tap to show")
         .font(.caption)
-        .foregroundStyle(.white.opacity(0.5))
+        .foregroundStyle(theme.foreground.color.opacity(0.5))
     }
-    .foregroundStyle(.white.opacity(0.75))
+    .foregroundStyle(theme.foreground.color.opacity(0.75))
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(MirrorTerminalView.background.swiftUIColor)
+    .background(theme.background.color)
   }
 }
 

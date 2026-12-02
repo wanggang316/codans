@@ -37,19 +37,22 @@ struct QuietButtonStyle: ButtonStyle {
   }
 }
 
-/// A button over the always-dark terminal: a white capsule for the main
-/// action, a translucent one for the rest. Ink would flip to black on
-/// black in light mode.
+/// A button on one of the terminal's dark cards: a white capsule for the
+/// main action, a translucent one for the rest. Ink would flip to black
+/// on black in light mode. A button straight on the terminal's background
+/// passes the theme's colours instead.
 struct TerminalButtonStyle: ButtonStyle {
   var isProminent = true
+  var fill = Color.white
+  var label = Color.black
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.system(size: 14, weight: .semibold))
-      .foregroundStyle(isProminent ? Color.black : Color.white)
+      .foregroundStyle(isProminent ? label : fill)
       .padding(.horizontal, 14)
       .frame(minHeight: 32)
-      .background(isProminent ? Color.white : Color.white.opacity(0.14), in: .capsule)
+      .background(isProminent ? fill : fill.opacity(0.14), in: .capsule)
       .opacity(configuration.isPressed ? 0.7 : 1)
       .contentShape(.capsule)
   }
