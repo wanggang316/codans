@@ -38,6 +38,11 @@ struct WorktreeTitle: View {
               // The state keeps its room; the place gives way first.
               .layoutPriority(1)
           }
+          if status != nil {
+            Text("·")
+              .foregroundStyle(Color.inkTertiary)
+              .accessibilityHidden(true)
+          }
           Text(Self.context(for: location, hasStatus: status != nil))
             .foregroundStyle(Color.inkSecondary)
             .lineLimit(1)
