@@ -69,21 +69,18 @@ struct WorkspaceView: View {
       .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
     } detail: {
       detail
-        .safeAreaInset(edge: .top, spacing: 0) {
+        // Floating, not an inset: a connection that comes and goes must
+        // not push the header and the terminal up and down.
+        .overlay(alignment: .top) {
           // Without content the loading page already tells the story.
-          if health.isPaired, !health.isLive, store.browser.hierarchy != nil {
-            ConnectionBanner(
+          if store.browser.hierarchy != nil {
+            ConnectionFloatingNotice(
               health: health,
               retry: { store.send(.connection(.connectTapped)) },
               pairAgain: actions.openPairing
             )
-            .padding(.horizontal, Theme.Space.sm)
-            .padding(.vertical, Theme.Space.xs)
-            .background(Color.surface)
-            .transition(.opacity)
           }
         }
-        .themeAnimation(health.isLive)
     }
     .composerPresentation(isPresented: $isComposerOpen, compact: sizeClass != .regular) {
       ComposerSheet(

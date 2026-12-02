@@ -2,7 +2,9 @@ import SwiftUI
 
 /// A non-blocking strip above content: a status dot, a title, a detail
 /// line and at most one action. Used for reconnecting, offline and stale
-/// states; the content under it stays usable.
+/// states; the content under it stays usable. With `isFloating` it is a
+/// panel over the content instead of a strip in the layout: rounder, and
+/// lifted off whatever it covers by a shadow.
 struct InlineBanner<Detail: View>: View {
   let color: Color
   var pulses = false
@@ -10,6 +12,11 @@ struct InlineBanner<Detail: View>: View {
   @ViewBuilder let detail: () -> Detail
   var actionTitle: String?
   var action: (() -> Void)?
+  var isFloating = false
+
+  private var shape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: isFloating ? Theme.Radius.panel : Theme.Radius.card, style: .continuous)
+  }
 
   var body: some View {
     HStack(spacing: Theme.Space.sm) {
@@ -34,10 +41,9 @@ struct InlineBanner<Detail: View>: View {
     .padding(.leading, Theme.Space.md)
     .padding(.trailing, Theme.Space.sm)
     .padding(.vertical, 10)
-    .background(Color.surfaceElevated, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).strokeBorder(Color.hairline)
-    }
+    .background(Color.surfaceElevated, in: shape)
+    .overlay { shape.strokeBorder(Color.hairline) }
+    .shadow(color: .black.opacity(isFloating ? 0.22 : 0), radius: 14, y: 6)
     .accessibilityElement(children: .combine)
   }
 }
