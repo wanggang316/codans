@@ -61,6 +61,9 @@ struct TerminalStreamFeatureTests {
     // The Mac switched to light; a theme does not wait for its epoch's reset.
     continuation.yield(frame(3, epoch: 2, .theme(light)))
     await store.receive(\.frameReceived)
+    // The pane exits first, so the stream's end is not a drop to retry.
+    continuation.yield(frame(4, epoch: 1, .exited(reason: "exit 0", exitCode: 0)))
+    await store.receive(\.frameReceived) { $0.phase = .exited(reason: "exit 0") }
     continuation.finish()
     await store.receive(\.streamEnded) { $0.isAttached = false }
 
