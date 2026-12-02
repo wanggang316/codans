@@ -19,6 +19,12 @@ struct TerminalStreamWireTypesTests {
     .reset(cols: 80, rows: 24, fidelity: .approximate),
     .output(Data([0x1B, 0x5B, 0x48, 0x00, 0xFF])),
     .resized(cols: 100, rows: 30),
+    .theme(
+      IPC.TerminalTheme(
+        background: "#FFFFFF", foreground: "#1D1F21", cursor: "#FF0000",
+        palette: Array(repeating: "#123456", count: 16))),
+    .theme(
+      IPC.TerminalTheme(background: "#000000", foreground: "#EEEEEE", palette: Array(repeating: "#ABCDEF", count: 16))),
     .heartbeat,
     .exited(reason: "sessionEnded", exitCode: nil),
     .exited(reason: "sessionEnded", exitCode: 2),
@@ -47,6 +53,32 @@ struct TerminalStreamWireTypesTests {
     #expect(object["cols"] as? Int == 90)
     #expect(object["rows"] as? Int == 30)
     #expect(object["fidelity"] as? String == "approximate")
+  }
+
+  @Test
+  func themeNestsItsColours() throws {
+    let theme = IPC.TerminalTheme(
+      background: "#FDF6E3", foreground: "#657B83", palette: Array(repeating: "#073642", count: 16))
+    let object = try json(IPC.TerminalStreamFrame(seq: 1, epoch: 1, payload: .theme(theme)))
+    #expect(object["kind"] as? String == "theme")
+    let colours = try #require(object["theme"] as? [String: Any])
+    #expect(colours["background"] as? String == "#FDF6E3")
+    #expect(colours["foreground"] as? String == "#657B83")
+    #expect(colours["cursor"] == nil)
+    #expect((colours["palette"] as? [String])?.count == 16)
+  }
+
+  @Test
+  func themeValidityNeedsSixteenParsableColours() {
+    let palette = Array(repeating: "#073642", count: 16)
+    #expect(IPC.TerminalTheme(background: "#FDF6E3", foreground: "#657B83", palette: palette).isValid)
+    let short = Array(palette.dropLast())
+    #expect(!IPC.TerminalTheme(background: "#FDF6E3", foreground: "#657B83", palette: short).isValid)
+    #expect(!IPC.TerminalTheme(background: "FDF6E3", foreground: "#657B83", palette: palette).isValid)
+    #expect(!IPC.TerminalTheme(background: "#FDF6E3", foreground: "#65GB83", palette: palette).isValid)
+    #expect(!IPC.TerminalTheme(background: "#FDF6E3", foreground: "#657B83", cursor: "red", palette: palette).isValid)
+    #expect(IPC.TerminalTheme.hex(r: 253, g: 246, b: 227) == "#FDF6E3")
+    #expect(IPC.TerminalTheme.components("#FDF6E3").map { [$0.r, $0.g, $0.b] } == [253, 246, 227])
   }
 
   @Test

@@ -385,6 +385,40 @@ final class GhosttyRuntime {
     return NSColor(ghostty: color)
   }
 
+  /// The colours terminals are drawn with now: `background`, `foreground`
+  /// and the 16 ANSI `palette` entries, as libghostty resolved them from
+  /// the theme, the user's overrides and the active light/dark scheme.
+  /// Nil before the first config load. `cursor` is always nil: the config
+  /// C API cannot read `cursor-color`, which may also name a cell colour
+  /// rather than a fixed one.
+  ///
+  /// Colours a program sets at runtime (OSC 4 / 10 / 11) are a surface's
+  /// own and are not reflected here.
+  func resolvedThemeColors() -> GhosttyThemePreview? {
+    guard let config else { return nil }
+    func rgb(_ color: ghostty_config_color_s) -> GhosttyThemePreview.RGB {
+      GhosttyThemePreview.RGB(r: Double(color.r) / 255, g: Double(color.g) / 255, b: Double(color.b) / 255)
+    }
+    func color(_ key: String) -> GhosttyThemePreview.RGB? {
+      var value = ghostty_config_color_s()
+      guard ghostty_config_get(config, &value, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
+      return rgb(value)
+    }
+    var palette = ghostty_config_palette_s()
+    let paletteKey = "palette"
+    guard let background = color("background"), let foreground = color("foreground"),
+      ghostty_config_get(config, &palette, paletteKey, UInt(paletteKey.lengthOfBytes(using: .utf8)))
+    else { return nil }
+    // The C struct holds all 256 entries; only the ANSI 16 differ between
+    // themes in practice, and a mirror's emulator derives the rest.
+    let ansi = withUnsafeBytes(of: palette.colors) { raw in
+      Array(raw.bindMemory(to: ghostty_config_color_s.self).prefix(16))
+    }
+    return GhosttyThemePreview(
+      background: background, foreground: foreground, cursor: nil,
+      palette: Dictionary(uniqueKeysWithValues: ansi.enumerated().map { ($0.offset, rgb($0.element)) }))
+  }
+
   /// User's intended `background-opacity`, clamped to `[0, 1]`. Returns `1`
   /// (fully opaque) until the first config load. This is the *snapshot* taken
   /// before the surface-transparency override, not a live read of `config` —

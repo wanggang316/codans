@@ -44,7 +44,9 @@ final class MirrorTerminalView: TerminalView {
     allowMouseReporting = false
     isScrollEnabled = true
     showsHorizontalScrollIndicator = false
-    applyPalette()
+    apply(TerminalThemeStore.shared.theme)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(themeDidChange), name: TerminalThemeStore.didChange, object: nil)
     accessibilityIdentifier = "terminal-text"
     isReady = true
     setGrid(cols: cols, rows: rows)
@@ -160,30 +162,23 @@ final class MirrorTerminalView: TerminalView {
   /// scrollback lines.
   private static let fullReset: [UInt8] = Array("\u{1B}c\u{1B}[3J".utf8)
 
-  // MARK: - Palette
+  // MARK: - Theme
 
-  /// Always dark, whatever the app's appearance: agent TUIs pick their
-  /// colours for a dark terminal, as on the Mac.
-  static let background = UIColor(red: 0.075, green: 0.078, blue: 0.086, alpha: 1)
+  @objc private func themeDidChange() {
+    apply(TerminalThemeStore.shared.theme)
+  }
 
-  private func applyPalette() {
-    func color(_ hex: UInt32) -> SwiftTerm.Color {
-      // SwiftTerm colour components are 16-bit.
-      SwiftTerm.Color(
-        red: UInt16((hex >> 16) & 0xFF) * 257,
-        green: UInt16((hex >> 8) & 0xFF) * 257,
-        blue: UInt16(hex & 0xFF) * 257)
-    }
-    let ansi: [UInt32] = [
-      0x1D1F21, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xC8CCD4,
-      0x5C6370, 0xFF7A85, 0xB5E08F, 0xFFD68A, 0x80C4FF, 0xDA9BEE, 0x7AD3DE, 0xF2F4F8,
-    ]
-    installColors(ansi.map(color))
-    nativeBackgroundColor = Self.background
-    nativeForegroundColor = UIColor(white: 0.88, alpha: 1)
-    caretColor = UIColor(white: 0.92, alpha: 0.85)
+  /// Draws in the Mac's colours. Safe while streaming: it changes what
+  /// the default and ANSI colours mean, not the screen's cells or modes.
+  private func apply(_ theme: TerminalTheme) {
+    installColors(theme.palette.map(\.terminalColor))
+    let background = theme.background.uiColor
+    nativeBackgroundColor = background
+    nativeForegroundColor = theme.foreground.uiColor
+    caretColor = (theme.cursor ?? theme.foreground).uiColor.withAlphaComponent(0.85)
     // SwiftTerm paints default-background cells from the layer.
-    layer.backgroundColor = Self.background.cgColor
-    backgroundColor = Self.background
+    layer.backgroundColor = background.cgColor
+    backgroundColor = background
+    setNeedsDisplay()
   }
 }

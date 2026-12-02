@@ -1,3 +1,4 @@
+import CodansIPC
 import Foundation
 import UIKit
 
@@ -18,6 +19,7 @@ final class TerminalScreenModel {
     case reset(cols: Int, rows: Int)
     case feed(Data)
     case resize(cols: Int, rows: Int)
+    case theme(IPC.TerminalTheme)
   }
 
   @ObservationIgnored private(set) var commands: [Command] = []
@@ -92,6 +94,16 @@ final class TerminalScreenModel {
     guard !isRecording else { return }
     view.resetScreen(cols: cols, rows: rows)
     host?.gridDidChange()
+  }
+
+  /// The Mac's terminal colours. They are the app's, not this pane's:
+  /// every terminal on the device takes them.
+  func adoptTheme(_ theme: IPC.TerminalTheme) {
+    if isRecording {
+      commands.append(.theme(theme))
+      return
+    }
+    TerminalThemeStore.shared.adopt(theme)
   }
 
   func feed(_ data: Data) {

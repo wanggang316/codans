@@ -613,6 +613,9 @@ struct TerminalStreamFeature {
 
   private func apply(_ frame: IPC.TerminalStreamFrame, to state: inout State) -> Effect<Action> {
     switch frame.payload {
+    case .theme(let theme):
+      // Not bound to an epoch: the colours hold across resyncs.
+      state.screen.adoptTheme(theme)
     case .reset(let cols, let rows, let fidelity):
       state.epoch = frame.epoch
       state.grid = Grid(cols: cols, rows: rows)

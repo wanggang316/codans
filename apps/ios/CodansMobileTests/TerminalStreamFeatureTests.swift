@@ -34,6 +34,40 @@ struct TerminalStreamFeatureTests {
   }
 
   @Test
+  func themeFramesReachTheScreenWhateverTheirEpoch() async {
+    let screen = TerminalScreenModel(isRecording: true)
+    let (frames, continuation) = AsyncThrowingStream<IPC.TerminalStreamFrame, Error>.makeStream()
+    let store = TestStore(initialState: makeState(screen: screen)) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.remoteClient.attachStream = { _, _, _ in frames }
+    }
+    let dark = IPC.TerminalTheme(
+      background: "#101010", foreground: "#EEEEEE", palette: Array(repeating: "#808080", count: 16))
+    let light = IPC.TerminalTheme(
+      background: "#FAFAFA", foreground: "#202020", palette: Array(repeating: "#808080", count: 16))
+
+    await store.send(.task) { $0.isAttached = true }
+
+    // Ahead of the first reset, so the blank screen is already the right colour.
+    continuation.yield(frame(1, epoch: 1, .theme(dark)))
+    await store.receive(\.frameReceived)
+    continuation.yield(frame(2, epoch: 1, .reset(cols: 80, rows: 24, fidelity: .exact)))
+    await store.receive(\.frameReceived) {
+      $0.epoch = 1
+      $0.grid = .init(cols: 80, rows: 24)
+      $0.phase = .live
+    }
+    // The Mac switched to light; a theme does not wait for its epoch's reset.
+    continuation.yield(frame(3, epoch: 2, .theme(light)))
+    await store.receive(\.frameReceived)
+    continuation.finish()
+    await store.receive(\.streamEnded) { $0.isAttached = false }
+
+    #expect(screen.commands == [.theme(dark), .reset(cols: 80, rows: 24), .theme(light)])
+  }
+
+  @Test
   func appliesFramesOfTheCurrentEpochOnly() async {
     let screen = TerminalScreenModel(isRecording: true)
     let (frames, continuation) = AsyncThrowingStream<IPC.TerminalStreamFrame, Error>.makeStream()

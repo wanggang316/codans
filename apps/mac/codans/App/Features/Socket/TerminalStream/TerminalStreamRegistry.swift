@@ -39,6 +39,11 @@ final class TerminalStreamRegistry {
     var isHiddenOnMac: @MainActor (PaneID) -> Bool = { _ in false }
     /// The paired device's name for a caller key, for the Mac's notice.
     var deviceName: @MainActor (String) -> String? = { _ in nil }
+    /// The colours the Mac draws terminals with now; nil when unknown.
+    var theme: @MainActor () -> IPC.TerminalTheme? = { nil }
+    /// Calls the handler whenever those colours may have changed, for as
+    /// long as the app runs.
+    var observeTheme: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
     var clock: any Clock<Duration> = ContinuousClock()
   }
 
@@ -54,6 +59,7 @@ final class TerminalStreamRegistry {
   private var ptyGrids: [PaneID: PaneStreamSession.GridSize] = [:]
 
   private struct Entry {
+    let session: PaneStreamSession
     let caller: String
     let paneID: PaneID
     let stopObservingGeometry: (@MainActor () -> Void)?
@@ -68,6 +74,7 @@ final class TerminalStreamRegistry {
     self.dependencies = dependencies
     self.sizing = sizing
     sizing.takeBack = { [weak self] paneID in self?.giveSizeBack(paneID) }
+    dependencies.observeTheme { [weak self] in self?.themeChanged() }
   }
 
   var activeCount: Int { active.count }
@@ -104,6 +111,7 @@ final class TerminalStreamRegistry {
       connection: connection,
       configuration: .clamped(scrollbackRows: request.scrollbackRows, coalesceMillis: request.coalesceMillis),
       clock: dependencies.clock,
+      theme: dependencies.theme(),
       gridSize: { [weak self] in await self?.gridSize(paneID) },
       onGrid: { [weak self] grid in
         Task { @MainActor [weak self] in self?.ptyGridChanged(paneID, to: grid) }
@@ -118,7 +126,7 @@ final class TerminalStreamRegistry {
     }
     let seat = canType ? openSeat(request, path: path) : nil
     active[sessionID] = Entry(
-      caller: caller, paneID: paneID, stopObservingGeometry: stopObserving, seat: seat,
+      session: session, caller: caller, paneID: paneID, stopObservingGeometry: stopObserving, seat: seat,
       seatSize: seat == nil ? nil : request.seat,
       openedAt: DispatchTime.now().uptimeNanoseconds)
     logger.info("stream opened for pane \(paneID.description, privacy: .public) (\(self.active.count, privacy: .public) active)")
@@ -137,6 +145,18 @@ final class TerminalStreamRegistry {
     if !active.values.contains(where: { $0.paneID == entry.paneID }) { ptyGrids[entry.paneID] = nil }
     refreshSizing(entry.paneID)
     logger.info("stream closed (\(self.active.count, privacy: .public) active)")
+  }
+
+  // MARK: - Theme
+
+  /// The Mac's terminal colours may have changed (a config reload, or a
+  /// switch between light and dark): every open stream is told, and
+  /// forwards them only if they differ from what it last sent.
+  func themeChanged() {
+    guard !active.isEmpty, let theme = dependencies.theme() else { return }
+    for session in active.values.map(\.session) {
+      Task { await session.themeChanged(theme) }
+    }
   }
 
   // MARK: - Sizing
