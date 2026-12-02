@@ -15,6 +15,8 @@ import SwiftUI
 struct TerminalDetailView: View {
   let store: StoreOf<AppFeature>
   @Binding var selectedPaneID: String?
+  /// Opens the composer on the worktree on screen.
+  var newAgent: () -> Void = {}
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var cache = TerminalStoreCache()
@@ -130,6 +132,12 @@ struct TerminalDetailView: View {
           canManage: permission == .interactive && isConnected,
           select: { selectedPaneID = $0 },
           newTab: { focused.send(.newTabTapped(cwd: location.pane.cwd)) },
+          newAgent: {
+            // The composer's field takes the keyboard; the terminal's input
+            // view would otherwise claim it back on its next update.
+            keyboard.isFocused = false
+            newAgent()
+          },
           split: { focused.send(.splitTapped($0)) },
           rename: {
             renameText = location.tab.title ?? ""

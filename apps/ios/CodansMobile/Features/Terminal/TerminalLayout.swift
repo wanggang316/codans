@@ -111,6 +111,14 @@ final class TerminalStoreCache {
     store.screen.onSeatSizeChange = { [weak store] cols, rows in
       store?.send(.seatSizeChanged(TerminalStreamFeature.Grid(cols: cols, rows: rows)))
     }
+    store.screen.onProgramScroll = { [weak store] rows, wheel in
+      store?.send(.programScrolled(rows: rows, wheel: wheel))
+    }
+    store.screen.pasteHandler = { [weak store] in
+      // Asked when the menu opens: the permission can change under a store.
+      guard let store, store.canSendInput else { return nil }
+      return { [weak store] text in store?.send(.eventsRequested([.paste(text)])) }
+    }
     stores[paneID] = store
     return store
   }

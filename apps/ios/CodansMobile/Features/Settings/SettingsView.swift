@@ -28,7 +28,8 @@ struct SettingsView: View {
       }
       .scrollContentBackground(.hidden)
       .background(Color.surfaceGrouped)
-      .navigationTitle("Settings")
+      // With no Mac paired the sheet holds only the pairing form.
+      .navigationTitle(store.gateways.isEmpty ? "Pair a Mac" : "Settings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -158,7 +159,8 @@ struct SettingsView: View {
           .foregroundStyle(Color.failure)
       }
     } header: {
-      Text("Pair a Mac")
+      // The sheet's own title says it when nothing else is listed.
+      if !store.gateways.isEmpty { Text("Pair a Mac") }
     } footer: {
       Text(
         "On your Mac, open Codans Settings › Remote Access, turn on Remote Access and choose Pair New Device. The code is a key to your Mac: don't share it."
