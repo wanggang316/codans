@@ -33,10 +33,20 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
     self.urlSession = urlSession
   }
 
-  /// The HTTP status of the most recent refused relay session (403 not
-  /// allowed, 404 Mac offline, 429 rate limited), nil when none was
-  /// refused. Cleared by every new session.
+  /// Why the most recent relay session did not carry a connection, nil
+  /// when none failed that way. Either the HTTP status the relay refused
+  /// the upgrade with (403 not allowed, 404 Mac offline, 429 rate limited),
+  /// the close code it ended an accepted session with because the Mac did
+  /// not take it (4502 unreachable, 4504 no answer), or `unreachable` when
+  /// the relay itself never answered. Cleared by every new session.
   public var lastRefusal: Int? { state.withLock { $0.lastRefusal } }
+
+  /// `lastRefusal` when the relay gave no HTTP answer at all: no network,
+  /// DNS or TLS failure, or the relay is down.
+  public static let unreachable = 0
+
+  /// The close codes the relay uses when the Mac does not take a session.
+  public static let macCloseCodes: ClosedRange<Int> = 4500...4599
 
   /// Starts listening and returns the loopback endpoint to dial.
   public func start() async throws -> NWEndpoint {
@@ -106,14 +116,22 @@ public final class RelayLoopbackBridge: @unchecked Sendable {
       connection.cancel()
       return
     }
-    pipe.start { [weak self] in
+    pipe.start { [weak self, weak pipe] in
       let status = (socket.response as? HTTPURLResponse)?.statusCode
+      let closeCode = pipe?.relayCloseCode
+      let refusal: Int?
+      switch (status, closeCode) {
+      case (nil, _): refusal = Self.unreachable
+      case (101?, let code?) where Self.macCloseCodes.contains(code): refusal = code
+      case (101?, _): refusal = nil
+      case (let status?, _): refusal = status
+      }
       self?.state.withLock { state in
         state.pipes[key] = nil
-        if let status, status != 101 { state.lastRefusal = status }
+        if let refusal { state.lastRefusal = refusal }
       }
-      if let status, status != 101 {
-        self?.logger.notice("relay refused a session: HTTP \(status, privacy: .public)")
+      if let refusal {
+        self?.logger.notice("relay session failed: \(refusal, privacy: .public)")
       }
     }
   }

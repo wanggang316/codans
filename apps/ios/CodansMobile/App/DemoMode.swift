@@ -199,6 +199,7 @@ enum DemoMode {
         // The demo gateway has no relay.
         connectRelay: { gateway, _ in throw RemoteFailure.macNotFound(gateway.displayName) },
         disconnect: {},
+        isReachable: { true },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
         sendInput: { _, _ in },
         sendKey: { _, _ in },

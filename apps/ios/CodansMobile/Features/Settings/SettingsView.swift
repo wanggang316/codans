@@ -234,6 +234,7 @@ struct ConnectionDetailsForm: View {
       if let session = store.session {
         Section("Mac") {
           LabeledContent("Access", value: session.permission == .interactive ? "Can send input" : "View only")
+          LabeledContent("Route", value: session.route == .relay ? "Relay" : "Local network")
           if !session.serverVersion.isEmpty {
             LabeledContent("Codans on Mac", value: session.serverVersion)
           }

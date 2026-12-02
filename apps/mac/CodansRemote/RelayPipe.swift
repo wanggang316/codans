@@ -23,7 +23,13 @@ public final class RelayPipe: @unchecked Sendable {
     var ended = false
     var onEnd: (@Sendable () -> Void)?
     var pingTimer: DispatchSourceTimer?
+    var closeCode: Int?
   }
+
+  /// The WebSocket close code the relay ended the session with, once the
+  /// pipe has ended; nil while it runs, and when the socket never opened
+  /// or ended without a close frame. The relay's own codes are 4000–4999.
+  public var relayCloseCode: Int? { state.withLock { $0.closeCode } }
 
   /// `connection` must not be started yet; the pipe starts it on `queue`.
   public init(connection: NWConnection, socket: URLSessionWebSocketTask, queue: DispatchQueue) {
@@ -110,6 +116,10 @@ public final class RelayPipe: @unchecked Sendable {
     let finished = state.withLock { state -> (@Sendable () -> Void)?? in
       guard !state.ended else { return nil }
       state.ended = true
+      // Read before the socket is cancelled below, which is a close of
+      // our own.
+      let code = socket.closeCode.rawValue
+      state.closeCode = code > 0 ? code : nil
       state.pingTimer?.cancel()
       state.pingTimer = nil
       let onEnd = state.onEnd

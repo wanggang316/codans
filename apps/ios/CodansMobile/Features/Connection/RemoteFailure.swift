@@ -82,11 +82,22 @@ nonisolated struct RemoteFailure: Error, Equatable, Sendable {
       return RemoteFailure(
         .macNotFound,
         "\(gateway.displayName) is offline, or it doesn't allow access from outside its network.")
+    case RelayLoopbackBridge.unreachable?:
+      return RemoteFailure(.other, "Couldn't reach the relay. Check this device's internet connection.")
     case 403:
-      // The relay no longer lists this device's token: removed on the Mac,
-      // or outside access was turned off and on before it re-registered.
-      // Counted like a TLS refusal.
-      return .refused
+      // The relay does not list this device's token. That is what a
+      // removed device sees, but also a Mac that has not sent the relay
+      // its list since this device was paired, so it is retried and never
+      // counted towards `rejected`: only the Mac itself can say that.
+      return RemoteFailure(
+        .other,
+        "The relay doesn't list this device for \(gateway.displayName). If you removed it on your Mac, pair again.")
+    case let code? where RelayLoopbackBridge.macCloseCodes.contains(code):
+      // The relay reached out and the Mac did not take the session: it
+      // just went to sleep, or Remote Access is not listening.
+      return RemoteFailure(
+        .macNotFound,
+        "\(gateway.displayName) didn't answer. It may be asleep, or Codans isn't running on it.")
     case 429:
       return RemoteFailure(.other, "The relay is busy. Trying again shortly.")
     default:
