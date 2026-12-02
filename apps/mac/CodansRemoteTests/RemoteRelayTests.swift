@@ -61,6 +61,14 @@ struct RemoteRelayTests {
     #expect(RemoteRelay.request(url, bearer: "t0k").value(forHTTPHeaderField: "Authorization") == "Bearer t0k")
   }
 
+  /// URLSession fails an open WebSocket that received nothing for the
+  /// request's timeout; pings are what break the silence.
+  @Test
+  func anIdleSocketOutlastsTwoMissedPings() throws {
+    let url = try #require(URL(string: "wss://relay.example.dev/v1/connect/abc"))
+    #expect(RemoteRelay.request(url, bearer: "t0k").timeoutInterval > 2 * RemoteRelay.pingInterval)
+  }
+
   @Test
   func pairingCodesCarryTheRelayAndOlderCodesStillDecode() throws {
     let relay = RemoteRelayCoordinates(url: "wss://relay.example.dev", macID: "wIBdABfYTK7_2kk2YvL52g")

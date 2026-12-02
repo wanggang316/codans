@@ -17,6 +17,16 @@ public enum RemoteRelay {
   /// How long the Mac has to answer an `incoming` session.
   public static let sessionTimeout: TimeInterval = 10
 
+  /// How long a relay WebSocket may receive nothing before URLSession fails
+  /// it with "timed out". URLSession keeps applying a request's timeout to
+  /// an open WebSocket, as an idle timer that only received data (a pong
+  /// included) resets, so it must outlast the gap between two pings: a
+  /// shorter one cuts every quiet but healthy socket before its first ping.
+  public static let idleTimeout: TimeInterval = pingInterval * 3
+
+  /// How long the Mac waits for the relay to accept its control connection.
+  public static let openTimeout: TimeInterval = 15
+
   // MARK: - Credentials
 
   /// The phone's bearer token for the relay, derived from its pairing key
@@ -70,9 +80,10 @@ public enum RemoteRelay {
     endpoint(relay, "/v1/connect/\(relay.macID)")
   }
 
-  /// A WebSocket upgrade request carrying `bearer`.
+  /// A WebSocket upgrade request carrying `bearer`. Its timeout is the
+  /// socket's idle timeout for as long as it stays open (`idleTimeout`).
   public static func request(_ url: URL, bearer: String) -> URLRequest {
-    var request = URLRequest(url: url, timeoutInterval: sessionTimeout + 5)
+    var request = URLRequest(url: url, timeoutInterval: idleTimeout)
     request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
     return request
   }
