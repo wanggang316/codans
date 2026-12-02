@@ -12,8 +12,14 @@ The protocol (v1: endpoints, credentials, limits, keepalive) is specified in
 decisions D55–D60.
 
 Relay-specific close codes: `4000` control connection replaced by a newer one,
-`4502` the Mac could not be notified or its session upgrade failed, `4504` the
-Mac did not open its half of the session within 10 s.
+`4502` the Mac could not be notified or its session upgrade failed, `4503` the
+Mac rejected the session (the close reason says why), `4504` the Mac did not
+open its half of the session within 5 s.
+
+A refused `connect` says why in the `X-Codans-Reason` response header
+(`mac_offline`, `mac_sleeping`, `relay_disabled`, `device_not_allowed`,
+`tokens_pending`, `rate_limited`, `session_limit`), and a `404` carries
+`X-Codans-Last-Seen` (Unix seconds) when the Mac has been connected before.
 
 ## Run
 

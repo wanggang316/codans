@@ -72,6 +72,12 @@ nonisolated struct RemoteClient: Sendable {
   /// Whether the Mac still answers on the control connection: one
   /// `system.ping` with a short timeout. False without a session.
   var isReachable: @Sendable () async -> Bool
+  /// Whether the Mac answers on the local network right now: Bonjour finds
+  /// it and one TLS-PSK handshake completes, on a connection closed again
+  /// at once. The current session is left alone. Asked while a session
+  /// runs through the relay, to learn when the LAN is worth returning to.
+  var isReachableOnLAN:
+    @Sendable (_ gateway: PairedGateway, _ credential: RemoteTLS.PSKCredential) async -> Bool
   /// `pane.read` with `tail` lines of plain text.
   var readPane: @Sendable (_ paneID: String, _ tail: Int) async throws -> String
   var sendInput: @Sendable (_ paneID: String, _ text: String) async throws -> Void
@@ -147,6 +153,12 @@ nonisolated extension RemoteClient: DependencyKey {
       connectRelay: { try await sessions.connectRelay($0, credential: $1) },
       disconnect: { await sessions.disconnect() },
       isReachable: { await sessions.isReachable() },
+      isReachableOnLAN: { gateway, credential in
+        guard !DemoMode.forcesRelay,
+          let endpoints = try? await GatewayDiscovery.resolve(gateway, timeout: .milliseconds(1500))
+        else { return false }
+        return await LiveRemoteSessions.answersHandshake(endpoints, credential: credential)
+      },
       readPane: { paneID, tail in try await retryingOnce { try await sessions.readPane(paneID, tail: tail) } },
       sendInput: { try await sessions.sendInput($0, text: $1) },
       sendKey: { try await sessions.sendKey($0, key: $1) },
@@ -173,6 +185,7 @@ nonisolated extension RemoteClient: DependencyKey {
     connectRelay: unimplemented("RemoteClient.connectRelay"),
     disconnect: unimplemented("RemoteClient.disconnect"),
     isReachable: unimplemented("RemoteClient.isReachable", placeholder: false),
+    isReachableOnLAN: unimplemented("RemoteClient.isReachableOnLAN", placeholder: false),
     readPane: unimplemented("RemoteClient.readPane"),
     sendInput: unimplemented("RemoteClient.sendInput"),
     sendKey: unimplemented("RemoteClient.sendKey"),
@@ -338,6 +351,23 @@ private actor LiveRemoteSessions {
   func isReachable() async -> Bool {
     guard let control else { return false }
     return await Self.answersPing(control)
+  }
+
+  /// Whether any of `candidates` completes a handshake within a couple of
+  /// seconds. A Bonjour record alone does not count: a sleep proxy or a
+  /// stale record advertises a Mac that would never answer, and leaving a
+  /// working relay session for it would only come straight back.
+  static func answersHandshake(_ candidates: [NWEndpoint], credential: RemoteTLS.PSKCredential) async -> Bool {
+    let hello = HelloRequest(clientVersion: clientVersion, clientBinary: "codans-mobile")
+    for candidate in candidates.prefix(2) {
+      guard
+        let probe = try? await RemoteRPCClient.connect(
+          to: candidate, credential: credential, hello: hello, timeout: .seconds(2))
+      else { continue }
+      await probe.close()
+      return true
+    }
+    return false
   }
 
   func disconnect() async {

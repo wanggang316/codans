@@ -40,6 +40,9 @@ nonisolated struct RemoteFailure: Error, Equatable, Sendable {
 
   let kind: Kind
   let message: String
+  /// The raw answer behind `message`, for the connection details screen
+  /// (e.g. the relay's "404 mac_sleeping"); nil when there is none.
+  var detail: String?
 
   init(_ kind: Kind, _ message: String) {
     self.kind = kind
@@ -72,17 +75,72 @@ nonisolated struct RemoteFailure: Error, Equatable, Sendable {
     RemoteFailure(.macNotFound, "Couldn't find \(name) on this network.")
   }
 
-  /// What a relay refusal means, from the HTTP status it answered with;
-  /// nil when the relay refused nothing (the failure lies elsewhere).
-  static func relayRefusal(_ status: Int?, gateway: PairedGateway) -> RemoteFailure? {
-    switch status {
+  /// What a relay refusal means; nil when the relay refused nothing (the
+  /// failure lies elsewhere). The relay's reason is the better answer; a
+  /// relay that sends none leaves the status or close code to go by.
+  static func relayRefusal(
+    _ refusal: RelayLoopbackBridge.Refusal?, gateway: PairedGateway, now: Date = Date()
+  ) -> RemoteFailure? {
+    guard let refusal else { return nil }
+    var failure = explain(refusal, gateway: gateway, now: now)
+    failure.detail =
+      refusal.code == RelayLoopbackBridge.unreachable
+      ? "No answer from the relay"
+      : [String(refusal.code), refusal.reason?.rawValue].compactMap { $0 }.joined(separator: " ")
+    return failure
+  }
+
+  private static func explain(
+    _ refusal: RelayLoopbackBridge.Refusal, gateway: PairedGateway, now: Date
+  ) -> RemoteFailure {
+    let name = gateway.displayName
+    let lastSeen = refusal.lastSeen.map { " Last online \(Self.ago($0, now: now))." } ?? ""
+    switch refusal.reason {
+    case .macSleeping:
+      return RemoteFailure(.macNotFound, "\(name) is asleep. Wake it to connect.\(lastSeen)")
+    case .relayDisabled:
+      return RemoteFailure(
+        .macNotFound,
+        "\(name) has access from outside its network turned off. Turn it on in Codans Settings › Remote Access, or join its network."
+      )
+    case .macOffline:
+      return RemoteFailure(
+        .macNotFound, "\(name) is offline: Codans isn't running on it, or it has no internet.\(lastSeen)")
+    case .gatewayDown:
+      return RemoteFailure(.macNotFound, "Remote Access isn't running on \(name) right now.")
+    case .tokensPending:
+      return RemoteFailure(.other, "\(name) is still signing in to the relay. Trying again shortly.")
+    case .deviceNotAllowed:
+      // Still retried and never counted towards `rejected`: the relay's
+      // list can lag behind a pairing made while the Mac was off it, and
+      // only the Mac itself can say this device is gone.
+      return RemoteFailure(
+        .other, "\(name) doesn't list this device with the relay. If you removed it on your Mac, pair again.")
+    case .sessionLimit:
+      return RemoteFailure(.other, "\(name) has too many connections open through the relay.")
+    case .rateLimited:
+      return RemoteFailure(.other, "The relay is busy. Trying again shortly.")
     case nil:
-      return nil
+      return relayRefusal(code: refusal.code, gateway: gateway)
+    }
+  }
+
+  /// "5 minutes ago"; "just now" under a minute, where the relay's clock
+  /// and this device's may disagree by more than the gap.
+  static func ago(_ date: Date, now: Date) -> String {
+    guard now.timeIntervalSince(date) >= 60 else { return "just now" }
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .full
+    return formatter.localizedString(for: date, relativeTo: now)
+  }
+
+  private static func relayRefusal(code: Int, gateway: PairedGateway) -> RemoteFailure {
+    switch code {
     case 404:
       return RemoteFailure(
         .macNotFound,
         "\(gateway.displayName) is offline, or it doesn't allow access from outside its network.")
-    case RelayLoopbackBridge.unreachable?:
+    case RelayLoopbackBridge.unreachable:
       return RemoteFailure(.other, "Couldn't reach the relay. Check this device's internet connection.")
     case 403:
       // The relay does not list this device's token. That is what a
@@ -92,7 +150,7 @@ nonisolated struct RemoteFailure: Error, Equatable, Sendable {
       return RemoteFailure(
         .other,
         "The relay doesn't list this device for \(gateway.displayName). If you removed it on your Mac, pair again.")
-    case let code? where RelayLoopbackBridge.macCloseCodes.contains(code):
+    case let code where RelayLoopbackBridge.macCloseCodes.contains(code):
       // The relay reached out and the Mac did not take the session: it
       // just went to sleep, or Remote Access is not listening.
       return RemoteFailure(

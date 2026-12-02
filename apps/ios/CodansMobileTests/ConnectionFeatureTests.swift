@@ -255,15 +255,135 @@ struct ConnectionFeatureTests {
   @Test
   func relayAnswersAreToldApart() {
     let gateway = Fixtures.gateway
+    func refusal(_ code: Int, _ reason: RemoteRelay.RefusalReason? = nil) -> RemoteFailure? {
+      RemoteFailure.relayRefusal(.init(code: code, reason: reason), gateway: gateway)
+    }
     #expect(RemoteFailure.relayRefusal(nil, gateway: gateway) == nil)
-    #expect(RemoteFailure.relayRefusal(404, gateway: gateway)?.kind == .macNotFound)
-    #expect(RemoteFailure.relayRefusal(4504, gateway: gateway)?.kind == .macNotFound)
-    #expect(RemoteFailure.relayRefusal(4502, gateway: gateway)?.kind == .macNotFound)
+    #expect(refusal(404)?.kind == .macNotFound)
+    #expect(refusal(4504)?.kind == .macNotFound)
+    #expect(refusal(4502)?.kind == .macNotFound)
     // Never counted towards `rejected`: a Mac that has not synced its list
     // of devices to the relay yet looks the same as a removed device.
-    #expect(RemoteFailure.relayRefusal(403, gateway: gateway)?.kind == .other)
-    #expect(RemoteFailure.relayRefusal(403, gateway: gateway)?.isRetryable == true)
-    #expect(RemoteFailure.relayRefusal(RelayLoopbackBridge.unreachable, gateway: gateway)?.kind == .other)
+    #expect(refusal(403)?.kind == .other)
+    #expect(refusal(403)?.isRetryable == true)
+    #expect(refusal(403, .deviceNotAllowed)?.isRetryable == true)
+    #expect(refusal(RelayLoopbackBridge.unreachable)?.kind == .other)
+  }
+
+  /// A relay that says why gets its reason shown, not a guess between
+  /// "asleep", "turned off" and "offline".
+  @Test
+  func relayReasonsNameWhatIsWrongWithTheMac() throws {
+    let gateway = Fixtures.gateway
+    let now = Date(timeIntervalSince1970: 1_700_000_600)
+    let tenMinutesAgo = Date(timeIntervalSince1970: 1_700_000_000)
+    let asleep = try #require(
+      RemoteFailure.relayRefusal(
+        .init(code: 404, reason: .macSleeping, lastSeen: tenMinutesAgo), gateway: gateway, now: now))
+    #expect(asleep.kind == .macNotFound)
+    #expect(asleep.message.contains("asleep"))
+    #expect(asleep.message.contains("10 minutes ago"))
+    #expect(asleep.detail == "404 mac_sleeping")
+
+    let off = try #require(RemoteFailure.relayRefusal(.init(code: 404, reason: .relayDisabled), gateway: gateway))
+    #expect(off.message.contains("turned off"))
+    let offline = try #require(
+      RemoteFailure.relayRefusal(.init(code: 404, reason: .macOffline, lastSeen: now), gateway: gateway, now: now))
+    #expect(offline.message.contains("offline"))
+    #expect(offline.message.contains("just now"))
+    let gatewayDown = try #require(
+      RemoteFailure.relayRefusal(.init(code: 4503, reason: .gatewayDown), gateway: gateway))
+    #expect(gatewayDown.kind == .macNotFound)
+    #expect(gatewayDown.detail == "4503 gateway_down")
+    let pending = try #require(RemoteFailure.relayRefusal(.init(code: 403, reason: .tokensPending), gateway: gateway))
+    #expect(pending.isRetryable)
+    #expect(
+      RemoteFailure.relayRefusal(.init(code: RelayLoopbackBridge.unreachable), gateway: gateway)?.detail
+        == "No answer from the relay")
+  }
+
+  /// A session that had to use the relay returns to the local network
+  /// once the Mac answers there, without waiting for a network change.
+  @Test
+  func aRelayedSessionMovesBackToTheLANOnceTheMacAnswersThere() async {
+    let clock = TestClock()
+    let relay = RemoteRelayCoordinates(url: "wss://relay.example.dev", macID: "mac")
+    var state = Self.pairedState()
+    state.gateways[0].relay = relay
+    let (relayEvents, relayFeed) = AsyncThrowingStream<IPC.EventFrame, Error>.makeStream()
+    let (lanEvents, _) = AsyncThrowingStream<IPC.EventFrame, Error>.makeStream()
+    var relayedInfo = Fixtures.liveInfo
+    relayedInfo.route = .relay
+    relayedInfo.relay = relay
+    let relayed = relayedInfo
+    var lanInfo = Fixtures.liveInfo
+    lanInfo.relay = relay
+    let onLAN = lanInfo
+    let isHome = LockIsolated(false)
+    let probes = LockIsolated(0)
+    let store = Self.store(state, clock: clock) {
+      $0.remoteClient.discover = { _ in
+        if isHome.value { return [] }
+        throw RemoteFailure.macNotFound("Studio")
+      }
+      $0.remoteClient.connect = { _, _, _ in RemoteSession(info: onLAN, events: lanEvents) }
+      $0.remoteClient.connectRelay = { _, _ in RemoteSession(info: relayed, events: relayEvents) }
+      $0.remoteClient.isReachableOnLAN = { gateway, credential in
+        #expect(gateway.relay == relay)
+        #expect(credential == Fixtures.payload.credential)
+        probes.withValue { $0 += 1 }
+        return isHome.value
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.connectTapped)
+    await store.receive(\.sessionOpened)
+    relayFeed.yield(Fixtures.snapshot(agents: []))
+    await store.receive(\.eventReceived) {
+      $0.phase = .live
+    }
+    #expect(store.state.session?.route == .relay)
+
+    // Still away: the probe says no and the relayed session stays.
+    await Self.pass(ConnectionFeature.lanProbeInterval, clock: clock, feed: relayFeed, store: store)
+    #expect(probes.value == 1)
+    #expect(store.state.phase == .live)
+    #expect(store.state.session?.route == .relay)
+
+    isHome.setValue(true)
+    await Self.pass(ConnectionFeature.lanProbeInterval, clock: clock, feed: relayFeed, store: store)
+    await store.receive(\.lanBecameReachable) {
+      $0.phase = .discovering
+    }
+    await store.receive(\.sessionOpened) {
+      $0.session = onLAN
+    }
+    #expect(store.state.session?.route == .lan)
+    await Self.endSession(store)
+  }
+
+  /// A LAN session has nowhere better to go, so nothing is probed.
+  @Test
+  func aLANSessionDoesNotProbe() async {
+    let clock = TestClock()
+    let (events, feed) = AsyncThrowingStream<IPC.EventFrame, Error>.makeStream()
+    let store = Self.store(clock: clock) {
+      $0.remoteClient.discover = { _ in [] }
+      $0.remoteClient.connect = { _, _, _ in RemoteSession(info: Fixtures.liveInfo, events: events) }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.connectTapped)
+    await store.receive(\.sessionOpened)
+    feed.yield(Fixtures.snapshot(agents: []))
+    await store.receive(\.eventReceived) {
+      $0.phase = .live
+    }
+    // `isReachableOnLAN` is unimplemented here: calling it fails the test.
+    await Self.pass(ConnectionFeature.lanProbeInterval * 2, clock: clock, feed: feed, store: store)
+    #expect(store.state.phase == .live)
+    await Self.endSession(store)
   }
 
   @Test
@@ -1039,6 +1159,23 @@ struct ConnectionFeatureTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.skipReceivedActions(strict: false)
     store.exhaustivity = exhaustivity
+  }
+
+  /// Lets `duration` pass on a live session in 30 s steps with a heartbeat
+  /// after each, as the Mac sends them, so the idle watchdog stays quiet.
+  /// For stores with exhaustivity off.
+  private static func pass(
+    _ duration: Duration, clock: TestClock<Duration>,
+    feed: AsyncThrowingStream<IPC.EventFrame, Error>.Continuation, store: TestStoreOf<ConnectionFeature>
+  ) async {
+    var left = duration
+    while left > .zero {
+      let step = min(left, .seconds(30))
+      await clock.advance(by: step)
+      left -= step
+      feed.yield(IPC.EventFrame(seq: 0, payload: .heartbeat))
+      await store.receive(\.eventReceived)
+    }
   }
 
   /// Ends a test whose session, timers or path observer still run: they

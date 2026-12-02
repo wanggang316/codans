@@ -14,8 +14,11 @@ public enum RemoteRelay {
   /// Under Cloudflare's 100 s idle cut-off.
   public static let pingInterval: TimeInterval = 25
 
-  /// How long the Mac has to answer an `incoming` session.
-  public static let sessionTimeout: TimeInterval = 10
+  /// How long the Mac has to answer an `incoming` session. A Mac that is
+  /// there opens its half within a second or two; one that cannot serve
+  /// the session says so at once (`rejectMessage`), so the wait only runs
+  /// out for a Mac that vanished without a word.
+  public static let sessionTimeout: TimeInterval = 5
 
   /// How long a relay WebSocket may receive nothing before URLSession fails
   /// it with "timed out". URLSession keeps applying a request's timeout to
@@ -26,6 +29,54 @@ public enum RemoteRelay {
 
   /// How long the Mac waits for the relay to accept its control connection.
   public static let openTimeout: TimeInterval = 15
+
+  // MARK: - States and refusals
+
+  /// What a Mac tells the relay about itself on its control connection, so
+  /// a phone turned away while the Mac is gone learns why.
+  public enum MacState: String, Sendable {
+    case online
+    /// Sent just before sleep. The relay refuses new sessions at once
+    /// instead of waiting on a socket that only looks open.
+    case sleeping
+    /// Sent when the user turns outside access (or Remote Access) off.
+    case disabled
+  }
+
+  /// Why a phone's relay session was turned away, as the relay reports it
+  /// in the `reasonHeader` of a refused upgrade or, for `gatewayDown`, as
+  /// the close reason of `macRefusedCloseCode`. A relay that predates the
+  /// reasons sends none, and the status or close code is all there is.
+  public enum RefusalReason: String, Sendable, Equatable {
+    case macOffline = "mac_offline"
+    case macSleeping = "mac_sleeping"
+    case relayDisabled = "relay_disabled"
+    case deviceNotAllowed = "device_not_allowed"
+    /// The Mac registered but has not sent its list of devices yet.
+    case tokensPending = "tokens_pending"
+    case rateLimited = "rate_limited"
+    case sessionLimit = "session_limit"
+    /// The Mac is on the relay but its gateway is not listening.
+    case gatewayDown = "gateway_down"
+  }
+
+  public static let reasonHeader = "X-Codans-Reason"
+  /// Unix seconds of the Mac's last control connection, on a 404.
+  public static let lastSeenHeader = "X-Codans-Last-Seen"
+  /// The close code of a session the Mac rejected.
+  public static let macRefusedCloseCode = 4503
+
+  /// The control message announcing `state`.
+  public static func stateMessage(_ state: MacState) -> String {
+    #"{"type":"state","state":"\#(state.rawValue)"}"#
+  }
+
+  /// The control message turning down `session`; nil for a session ID that
+  /// is not one the relay issues.
+  public static func rejectMessage(session: String, reason: RefusalReason) -> String? {
+    guard !session.isEmpty, session.allSatisfy(isURLSafe) else { return nil }
+    return #"{"type":"reject","session":"\#(session)","reason":"\#(reason.rawValue)"}"#
+  }
 
   // MARK: - Credentials
 

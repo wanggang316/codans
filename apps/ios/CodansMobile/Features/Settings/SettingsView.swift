@@ -250,6 +250,17 @@ struct ConnectionDetailsForm: View {
         )
       }
 
+      if !health.isLive, let failure = store.lastFailure, failure.detail != nil || store.failedAttempts > 1 {
+        Section("Last attempt") {
+          if let detail = failure.detail {
+            LabeledContent("Relay answer", value: detail)
+          }
+          if store.failedAttempts > 1 {
+            LabeledContent("Failed attempts", value: "\(store.failedAttempts)")
+          }
+        }
+      }
+
       if health.lastContact != nil || health.lastSyncedAt != nil {
         Section("Activity") {
           if let lastContact = health.lastContact {

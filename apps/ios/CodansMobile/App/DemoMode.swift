@@ -200,6 +200,7 @@ enum DemoMode {
         connectRelay: { gateway, _ in throw RemoteFailure.macNotFound(gateway.displayName) },
         disconnect: {},
         isReachable: { true },
+        isReachableOnLAN: { _, _ in false },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
         sendInput: { _, _ in },
         sendKey: { _, _ in },

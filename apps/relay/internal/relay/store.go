@@ -36,6 +36,14 @@ func constantTimeEqual(a, b string) bool {
 type macRecord struct {
 	SecretHash  string   `json:"secretHash"`
 	TokenHashes []string `json:"tokenHashes"`
+	// TokensSet is false until the Mac's first "tokens" message, so a phone
+	// refused in that window can be told to retry rather than to re-pair.
+	TokensSet bool `json:"tokensSet,omitempty"`
+	// State is what the Mac last declared before its control connection
+	// ended ("sleeping", "disabled", or "" for a plain drop); LastSeen is
+	// when it ended, in Unix seconds.
+	State    string `json:"state,omitempty"`
+	LastSeen int64  `json:"lastSeen,omitempty"`
 }
 
 type storeFile struct {
@@ -111,7 +119,40 @@ func (s *Store) SetTokenHashes(macID string, hashes []string) error {
 		return fmt.Errorf("mac not registered")
 	}
 	rec.TokenHashes = append([]string{}, hashes...)
+	rec.TokensSet = true
 	return s.saveLocked()
+}
+
+// TokensPending reports whether macID is registered but has not sent its
+// token list yet.
+func (s *Store) TokensPending(macID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.macs[macID]
+	return ok && !rec.TokensSet && len(rec.TokenHashes) == 0
+}
+
+// SetLastSeen records how and when the Mac's control connection ended.
+func (s *Store) SetLastSeen(macID, state string, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.macs[macID]
+	if !ok {
+		return fmt.Errorf("mac not registered")
+	}
+	rec.State, rec.LastSeen = state, at
+	return s.saveLocked()
+}
+
+// LastSeen returns what SetLastSeen recorded; at is 0 if the Mac has never
+// disconnected.
+func (s *Store) LastSeen(macID string) (state string, at int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec, ok := s.macs[macID]; ok {
+		return rec.State, rec.LastSeen
+	}
+	return "", 0
 }
 
 // Registered reports whether macID has a registration.

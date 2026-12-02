@@ -24,6 +24,8 @@ import os
 ///   that a live LAN session is first asked whether it still answers.
 /// - A LAN attempt that fails for any reason the relay could get around
 ///   goes on through the relay when the pairing knows one.
+/// - A live relayed session keeps asking whether the Mac answers on the
+///   local network, and moves back to it once it does.
 /// - Going to the background keeps the connection for `backgroundGrace`
 ///   under a background task, so a quick app switch resumes instantly.
 /// - `refusalLimit` TLS refusals without a successful handshake in between
@@ -170,6 +172,9 @@ struct ConnectionFeature {
     case networkPathChanged(NetworkPathClient.Path)
     /// The live session stopped answering after a network path change.
     case pathProbeFailed
+    /// The Mac answered on the local network while the session runs
+    /// through the relay.
+    case lanBecameReachable
     case backgroundGraceEnded
     /// The active Mac's cached workspace was shown.
     case cacheRestored(CachedWorkspace)
@@ -199,6 +204,7 @@ struct ConnectionFeature {
     case deadline
     case backgroundGrace
     case pathProbe
+    case lanProbe
   }
 
   /// A whole attempt, from browsing to the first snapshot.
@@ -213,6 +219,12 @@ struct ConnectionFeature {
   nonisolated static let syncTimeout: Duration = .seconds(8)
   nonisolated static let backgroundGrace: Duration = .seconds(25)
   nonisolated static let refusalLimit = 3
+  /// How often a live relayed session looks for the Mac on the local
+  /// network. Joining another network already reconnects at once; this
+  /// covers what no path change announces (the Mac joining this network,
+  /// a LAN attempt that failed once), where a minute on the relay costs
+  /// little and a browse every few seconds would cost battery.
+  nonisolated static let lanProbeInterval: Duration = .seconds(60)
 
   /// The Mac sends a heartbeat on an idle events stream every 30 s. A
   /// stream silent for this long is treated as half-open (a Wi-Fi
@@ -337,7 +349,8 @@ struct ConnectionFeature {
           state.failedAttempts = 0
           state.lastFailure = nil
           Self.logger.info("live")
-          return .merge(forward, .cancel(id: CancelID.phaseTimer), .cancel(id: CancelID.deadline))
+          return .merge(
+            forward, .cancel(id: CancelID.phaseTimer), .cancel(id: CancelID.deadline), watchForLAN(state))
         case .live:
           state.lastSyncedAt = now
           return forward
@@ -394,6 +407,12 @@ struct ConnectionFeature {
       case .pathProbeFailed:
         guard state.phase == .live, state.isAppActive else { return .none }
         Self.logger.info("session stopped answering after a path change; reconnecting")
+        state.failedAttempts = 0
+        return connect(&state)
+
+      case .lanBecameReachable:
+        guard state.phase == .live, state.session?.route == .relay, state.isAppActive else { return .none }
+        Self.logger.info("the Mac answers on the local network; leaving the relay")
         state.failedAttempts = 0
         return connect(&state)
 
@@ -515,7 +534,28 @@ struct ConnectionFeature {
       await send(.attemptDeadlinePassed)
     }
     .cancellable(id: CancelID.deadline, cancelInFlight: true)
-    return .merge(.cancel(id: CancelID.retry), enter(.discovering, &state), deadline, attempt)
+    return .merge(
+      .cancel(id: CancelID.retry), .cancel(id: CancelID.lanProbe), enter(.discovering, &state), deadline, attempt)
+  }
+
+  /// While the live session runs through the relay, asks every
+  /// `lanProbeInterval` whether the Mac answers on the local network and
+  /// reports each yes; the reconnect that follows cancels it. Nothing to
+  /// do for a LAN session.
+  private func watchForLAN(_ state: State) -> Effect<Action> {
+    guard state.session?.route == .relay, let gateway = state.activeGateway else { return .none }
+    let isReachableOnLAN = remoteClient.isReachableOnLAN
+    let credential = pairingStore.credential
+    return .run { [clock] send in
+      while true {
+        try await clock.sleep(for: Self.lanProbeInterval)
+        guard let key = credential(gateway) else { return }
+        // Not the end of the loop: a yes in the background is ignored, and
+        // the session may still be relayed when the app returns.
+        if await isReachableOnLAN(gateway, key) { await send(.lanBecameReachable) }
+      }
+    }
+    .cancellable(id: CancelID.lanProbe, cancelInFlight: true)
   }
 
   /// Whether a failed LAN attempt goes on through the relay, when the
@@ -559,6 +599,7 @@ struct ConnectionFeature {
       .cancel(id: CancelID.session),
       .cancel(id: CancelID.phaseTimer),
       .cancel(id: CancelID.deadline),
+      .cancel(id: CancelID.lanProbe),
       .run { _ in await disconnect() }
     )
     guard state.activeGateway != nil else {
@@ -680,6 +721,7 @@ struct ConnectionFeature {
       .cancel(id: CancelID.deadline),
       .cancel(id: CancelID.retry),
       .cancel(id: CancelID.backgroundGrace),
+      .cancel(id: CancelID.lanProbe),
       .run { _ in await disconnect() }
     )
   }

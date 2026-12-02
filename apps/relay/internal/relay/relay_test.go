@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -510,4 +512,218 @@ func TestRegistrationRateLimitSparesKnownMacs(t *testing.T) {
 	}
 	// Reconnecting a registered Mac is not a registration.
 	h.connectMac(first, "s1")
+}
+
+// refusal dials as a phone and returns how the relay turned it away.
+func (h *harness) refusal(macID, token string) (status int, reason, lastSeen string) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, h.ws+"/v1/connect/"+macID, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err == nil {
+		c.CloseNow()
+		h.t.Fatal("connect was accepted, want a refusal")
+	}
+	if resp == nil {
+		h.t.Fatalf("no HTTP answer: %v", err)
+	}
+	return resp.StatusCode, resp.Header.Get(headerReason), resp.Header.Get(headerLastSeen)
+}
+
+func (m *fakeMac) send(t *testing.T, msg map[string]any) {
+	t.Helper()
+	data, _ := json.Marshal(msg)
+	if err := m.control.Write(ctx5(t), websocket.MessageText, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *harness) declared(id string) string {
+	h.relay.mu.Lock()
+	defer h.relay.mu.Unlock()
+	return h.relay.macs[id].declared
+}
+
+func (h *harness) controlGone(id string) bool {
+	h.relay.mu.Lock()
+	defer h.relay.mu.Unlock()
+	return h.relay.macs[id].control == nil
+}
+
+func TestRefusalReasons(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := newID()
+
+	if status, reason, _ := h.refusal(newID(), phoneToken); status != http.StatusForbidden || reason != reasonDeviceNotAllowed {
+		t.Fatalf("unknown mac: %d %q", status, reason)
+	}
+
+	m := h.connectMac(id, "s") // registered, list not sent yet
+	if status, reason, _ := h.refusal(id, phoneToken); status != http.StatusForbidden || reason != reasonTokensPending {
+		t.Fatalf("before the token list: %d %q", status, reason)
+	}
+	m.setTokens(t, phoneToken)
+	eventually(t, func() bool { return h.relay.store.TokenAllowed(id, phoneToken) })
+	if status, reason, _ := h.refusal(id, "someone-else"); status != http.StatusForbidden || reason != reasonDeviceNotAllowed {
+		t.Fatalf("unlisted token: %d %q", status, reason)
+	}
+	// An emptied list is a revocation, not a pending one.
+	m.send(t, map[string]any{"type": "tokens", "hashes": []string{}})
+	eventually(t, func() bool { return !h.relay.store.TokenAllowed(id, phoneToken) })
+	if status, reason, _ := h.refusal(id, phoneToken); status != http.StatusForbidden || reason != reasonDeviceNotAllowed {
+		t.Fatalf("revoked token: %d %q", status, reason)
+	}
+}
+
+func TestMacOfflineCarriesLastSeen(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := newID()
+	before := time.Now().Unix()
+	m := h.connectMac(id, "s", phoneToken)
+	m.control.Close(websocket.StatusNormalClosure, "")
+	eventually(t, func() bool { _, at := h.relay.store.LastSeen(id); return at != 0 })
+
+	status, reason, lastSeen := h.refusal(id, phoneToken)
+	if status != http.StatusNotFound || reason != reasonMacOffline {
+		t.Fatalf("got %d %q", status, reason)
+	}
+	if at, err := strconv.ParseInt(lastSeen, 10, 64); err != nil || at < before || at > time.Now().Unix() {
+		t.Fatalf("last seen %q, want a time since %d", lastSeen, before)
+	}
+}
+
+func TestMacSleepingIsRefusedAtOnceAndRemembered(t *testing.T) {
+	dir := t.TempDir()
+	h := startHarness(t, dir, Config{})
+	id := newID()
+	m := h.connectMac(id, "s", phoneToken)
+	m.send(t, map[string]any{"type": "state", "state": "sleeping"})
+	eventually(t, func() bool { return h.declared(id) == stateSleeping })
+
+	// The control socket is still open, as it is for a Mac that just slept.
+	if status, reason, lastSeen := h.refusal(id, phoneToken); status != http.StatusNotFound || reason != reasonMacSleeping || lastSeen == "" {
+		t.Fatalf("asleep with control open: %d %q %q", status, reason, lastSeen)
+	}
+	m.control.CloseNow()
+	eventually(t, func() bool { return h.controlGone(id) })
+	if status, reason, _ := h.refusal(id, phoneToken); status != http.StatusNotFound || reason != reasonMacSleeping {
+		t.Fatalf("asleep after the drop: %d %q", status, reason)
+	}
+
+	// The reason outlives a relay restart, and a new control connection clears it.
+	h.stop()
+	h2 := startHarness(t, dir, Config{})
+	if status, reason, _ := h2.refusal(id, phoneToken); status != http.StatusNotFound || reason != reasonMacSleeping {
+		t.Fatalf("after a relay restart: %d %q", status, reason)
+	}
+	m2 := h2.connectMac(id, "s")
+	if _, _, err := h2.connectPhone(id, phoneToken); err != nil {
+		t.Fatal(err)
+	}
+	m2.nextSession(t)
+}
+
+func TestMacAwakeAgainOnTheSameControl(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := newID()
+	m := h.connectMac(id, "s", phoneToken)
+	m.send(t, map[string]any{"type": "state", "state": "sleeping"})
+	eventually(t, func() bool { return h.declared(id) == stateSleeping })
+	m.send(t, map[string]any{"type": "state", "state": "online"})
+	eventually(t, func() bool { return h.declared(id) == "" })
+	if _, _, err := h.connectPhone(id, phoneToken); err != nil {
+		t.Fatal(err)
+	}
+	m.nextSession(t)
+}
+
+func TestRelayDisabledOnTheMac(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := newID()
+	m := h.connectMac(id, "s", phoneToken)
+	m.send(t, map[string]any{"type": "state", "state": "disabled"})
+	eventually(t, func() bool { return h.declared(id) == stateDisabled })
+	m.control.Close(websocket.StatusNormalClosure, "")
+	eventually(t, func() bool { return h.controlGone(id) })
+	if status, reason, _ := h.refusal(id, phoneToken); status != http.StatusNotFound || reason != reasonRelayDisabled {
+		t.Fatalf("got %d %q", status, reason)
+	}
+}
+
+func TestReplacedControlIsNotLastSeen(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := newID()
+	old := h.connectMac(id, "s", phoneToken)
+	h.connectMac(id, "s")
+	<-old.closed
+	// The old handler has returned once its conn is untracked; give it a beat.
+	time.Sleep(50 * time.Millisecond)
+	if _, at := h.relay.store.LastSeen(id); at != 0 {
+		t.Fatalf("last seen %d recorded for a replaced control connection", at)
+	}
+}
+
+func TestMacRejectsSession(t *testing.T) {
+	// A long timeout proves the phone is released by the reject, not the timer.
+	h := newHarness(t, Config{SessionTimeout: 30 * time.Second})
+	id := newID()
+	c, _, err := dial(t, h.ws+"/v1/mac/"+id+"/control", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &fakeMac{id: id, secret: "s", control: c}
+	m.setTokens(t, phoneToken)
+	eventually(t, func() bool { return h.relay.store.TokenAllowed(id, phoneToken) })
+
+	for _, tc := range []struct{ sent, want string }{{"gateway_down", "gateway_down"}, {"<script>", "refused"}} {
+		phone, _, err := h.connectPhone(id, phoneToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := c.Read(ctx5(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notice struct{ Type, Session string }
+		if json.Unmarshal(data, &notice) != nil || notice.Type != "incoming" {
+			t.Fatalf("unexpected control message %q", data)
+		}
+		m.send(t, map[string]any{"type": "reject", "session": notice.Session, "reason": tc.sent})
+
+		_, _, err = phone.Read(ctx5(t))
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != StatusMacRefused || ce.Reason != tc.want {
+			t.Fatalf("close %v, want %v %q", err, StatusMacRefused, tc.want)
+		}
+	}
+	// Rejecting someone else's or an unknown session is ignored.
+	m.send(t, map[string]any{"type": "reject", "session": newID(), "reason": "gateway_down"})
+	if _, _, err := h.connectPhone(id, phoneToken); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRateLimitReasons(t *testing.T) {
+	h := newHarness(t, Config{MaxSessionsPerMac: 1})
+	id := newID()
+	m := h.connectMac(id, "s", phoneToken)
+	if _, _, err := h.connectPhone(id, phoneToken); err != nil {
+		t.Fatal(err)
+	}
+	m.nextSession(t)
+	if status, reason, _ := h.refusal(id, phoneToken); status != http.StatusTooManyRequests || reason != reasonSessionLimit {
+		t.Fatalf("session cap: %d %q", status, reason)
+	}
+
+	h2 := newHarness(t, Config{ConnectsPerMinute: 1})
+	id2 := newID()
+	h2.connectMac(id2, "s", phoneToken)
+	if _, _, err := h2.connectPhone(id2, phoneToken); err != nil {
+		t.Fatal(err)
+	}
+	if status, reason, _ := h2.refusal(id2, phoneToken); status != http.StatusTooManyRequests || reason != reasonRateLimited {
+		t.Fatalf("rate: %d %q", status, reason)
+	}
 }
