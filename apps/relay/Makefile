@@ -1,4 +1,4 @@
-.PHONY: help test vet build build-linux run deploy clean
+.PHONY: help test vet build build-linux run probes deploy clean
 
 BUILD_DIR := .build
 BIN       := $(BUILD_DIR)/codans-relay
@@ -17,7 +17,8 @@ help:
 	@echo "  build        - Build codans-relay for this host into $(BUILD_DIR)/"
 	@echo "  build-linux  - Build a static linux/amd64 binary at $(BIN)"
 	@echo "  run          - Build and run locally on 127.0.0.1:3050 (data in ./data)"
-	@echo "  deploy       - build-linux, upload a release to $(DEPLOY_HOST), activate it"
+	@echo "  probes       - Check deploy/healthcheck (the nanops-vm probe gate)"
+	@echo "  deploy       - probes, build-linux, upload a release to $(DEPLOY_HOST), activate it"
 	@echo "  clean        - Remove $(BUILD_DIR)/"
 
 test:
@@ -37,7 +38,7 @@ build-linux:
 # `current` symlink, restarts the service, waits for /healthz and rolls back
 # to the previous release if the new one does not come up. The Caddy snippet is installed
 # separately (see README), since reloading Caddy touches every site on the VM.
-deploy: build-linux
+deploy: probes build-linux
 	@set -e; \
 	release="$$(git rev-parse --short HEAD)-$$(date -u +%Y%m%d%H%M%S)"; \
 	tarball="$(BUILD_DIR)/codans-relay-$$release.tar.gz"; \
@@ -49,7 +50,22 @@ deploy: build-linux
 	echo "==> uploading release $$release"; \
 	$(SSH) $(DEPLOY_HOST) "mkdir -p $(DEPLOY_ROOT)/releases/$$release"; \
 	$(SCP) "$$tarball" $(DEPLOY_HOST):$(DEPLOY_ROOT)/releases/$$release/release.tar.gz; \
-	$(SSH) $(DEPLOY_HOST) "cd $(DEPLOY_ROOT)/releases/$$release && tar -xzf release.tar.gz && rm release.tar.gz && NEW_RELEASE=$$release ./activate.sh"
+	$(SSH) $(DEPLOY_HOST) "cd $(DEPLOY_ROOT)/releases/$$release && tar -xzf release.tar.gz && rm release.tar.gz && install -D -m 0755 activate.sh $(DEPLOY_ROOT)/bin/activate.sh && NEW_RELEASE=$$release $(DEPLOY_ROOT)/bin/activate.sh"
+
+# The nanops-vm probe gate: no deploy without a valid deploy/healthcheck that
+# has at least one loopback probe. The same rules as nanops' `check.py probes`,
+# which lives in a private repo CI cannot read.
+probes:
+	@awk -v f=deploy/healthcheck ' \
+	  /^[[:space:]]*(#|$$)/ { next } \
+	  NF < 2 || NF > 3 { printf "%s:%d: want <name> <url> [<status>]\n", f, NR; bad = 1; next } \
+	  $$1 !~ /^[a-z0-9-]+$$/ { printf "%s:%d: name %s must match [a-z0-9-]+\n", f, NR, $$1; bad = 1 } \
+	  seen[$$1]++ { printf "%s:%d: duplicate name %s\n", f, NR, $$1; bad = 1 } \
+	  $$2 !~ /^https?:\/\// { printf "%s:%d: %s is not an http(s) URL\n", f, NR, $$2; bad = 1 } \
+	  NF == 3 && $$3 !~ /^[1-5][0-9][0-9]$$/ { printf "%s:%d: bad status %s\n", f, NR, $$3; bad = 1 } \
+	  $$2 ~ /^http:\/\/127\.0\.0\.1:[0-9]+\// { loopback = 1 } \
+	  END { if (!loopback) { printf "%s: no http://127.0.0.1:<port>/ probe\n", f; bad = 1 } exit bad }' deploy/healthcheck
+	@echo "deploy/healthcheck: ok"
 
 clean:
 	rm -rf $(BUILD_DIR)

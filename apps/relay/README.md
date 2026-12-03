@@ -48,20 +48,25 @@ clients see).
 make deploy        # build linux/amd64, upload to /opt/codans-relay/releases/<sha-ts>/, activate
 ```
 
-Merging a change under `apps/relay/` to `main` deploys it: the `relay`
-workflow runs the tests, then the same `make deploy` with a key from the
-`RELAY_DEPLOY_SSH_KEY` secret, pinned to the host key in
-`RELAY_DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. Both
-secrets live in the `relay` environment, whose deployment branches are
-limited to `main`. It can
-also be started by hand from the Actions tab.
+Deploys follow the nanops-vm conventions for the VM: releases under
+`/opt/codans-relay/releases/<name>`, an atomic `current` switch by
+`/opt/codans-relay/bin/activate.sh`, and no deploy without probes.
 
-`deploy/activate.sh` installs the systemd unit, points
-`/opt/codans-relay/current` at the new release, restarts the service and
-waits for `/healthz`. A release that does not come up within 15 s is rolled
-back to the one it replaced and the deploy fails. The five newest releases
-are kept on the VM. A restart drops connected Macs and phones for a moment;
-they reconnect by themselves.
+Merging a change under `apps/relay/` to `main` deploys it: the `relay`
+workflow runs the tests and the probe gate, then the same `make deploy` with
+the VM's deploy key from the `DEPLOY_SSH_KEY` secret, pinned to the host key
+in `DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. Both
+secrets live in the `relay` environment, whose deployment branches are
+limited to `main`. It can also be started by hand from the Actions tab.
+
+`make probes` is the gate: `deploy/healthcheck` must be well formed and hold
+at least one `http://127.0.0.1:<port>/` probe. `deploy/activate.sh` (installed
+to `bin/` by every deploy) installs the systemd unit, points `current` at the
+new release, restarts the service and runs every probe in the release's
+`deploy/healthcheck`. A release whose probes do not pass within about 15 s is
+rolled back to the one it replaced and the deploy fails. The five newest
+releases are kept on the VM. A restart drops connected Macs and phones for a
+moment; they reconnect by themselves.
 The Caddy snippet is installed once by hand:
 
 ```bash
