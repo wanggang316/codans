@@ -11,6 +11,13 @@ enum HomeMetrics {
   static let titleMaxWidth: CGFloat = 200
 }
 
+/// The worktree an Archive confirmation is for.
+private struct ArchiveTarget: Equatable {
+  let projectID: String
+  let worktreeID: String
+  let name: String
+}
+
 /// The worktree a Rename alert is for.
 private struct RenameTarget: Equatable {
   let projectID: String
@@ -40,6 +47,8 @@ struct HomeList: View {
   /// The worktree whose label is being edited, and the text so far.
   @State private var renaming: RenameTarget?
   @State private var newName = ""
+  /// The worktree an Archive confirmation is for.
+  @State private var archiving: ArchiveTarget?
 
   private var health: ConnectionHealth { store.connection.health }
   private var canCompose: Bool { store.connection.terminalPermission == .interactive }
@@ -105,6 +114,21 @@ struct HomeList: View {
       }
     } message: { _ in
       Text("Changes the name in the list on the Mac and here. The branch and the folder stay.")
+    }
+    .confirmationDialog(
+      "Archive \(archiving?.name ?? "Worktree")?",
+      isPresented: Binding(get: { archiving != nil }, set: { if !$0 { archiving = nil } }),
+      titleVisibility: .visible, presenting: archiving
+    ) { target in
+      Button("Archive", role: .destructive) {
+        store.send(
+          .browser(.worktreeArchiveConfirmed(projectID: target.projectID, worktreeID: target.worktreeID)))
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(
+        "Its terminals and agents stop, and it leaves the list. The folder and the branch stay. "
+          + "Restore it on the Mac.")
     }
     .alert(
       "The Mac did not make the change",
@@ -175,7 +199,8 @@ struct HomeList: View {
       if isExpanded {
         ForEach(section.worktrees, id: \.id) { worktree in
           WorktreeRow(
-            worktree: worktree, accessories: rowAccessories(worktree), isStale: !health.isLive
+            worktree: worktree, accessories: rowAccessories(worktree), isStale: !health.isLive,
+            isArchiving: store.browser.archivingWorktrees.contains(worktree.id)
           )
           .tag(worktree.id)
           .contextMenu { worktreeMenu(worktree, in: project) }
@@ -229,6 +254,13 @@ struct HomeList: View {
       Button("Rename…", systemImage: "pencil") {
         newName = worktree.name
         renaming = RenameTarget(projectID: project.id, worktreeID: worktree.id)
+      }
+      // Archive (D79) is for a linked worktree of a repository, as on the
+      // Mac. A Mac that does not say which checkout is main gets no offer.
+      if project.isWorkspace == false, worktree.isMain == false, project.rowWorktreeID != worktree.id {
+        Button("Archive…", systemImage: "archivebox", role: .destructive) {
+          archiving = ArchiveTarget(projectID: project.id, worktreeID: worktree.id, name: worktree.name)
+        }
       }
     }
   }
@@ -541,6 +573,7 @@ private struct WorktreeRow: View {
   let worktree: IPC.WorktreeSummary
   let accessories: HomeRowAccessories
   let isStale: Bool
+  var isArchiving = false
 
   var body: some View {
     HStack(spacing: Theme.Space.sm) {
@@ -560,7 +593,7 @@ private struct WorktreeRow: View {
           }
         }
         HStack(spacing: Theme.Space.xs) {
-          Text(detail)
+          Text(isArchiving ? "Archiving…" : detail)
             .font(.rowDetail)
             .foregroundStyle(Color.inkSecondary)
             .lineLimit(1)
@@ -570,6 +603,9 @@ private struct WorktreeRow: View {
         }
       }
       Spacer(minLength: Theme.Space.xs)
+      if isArchiving {
+        ProgressView().controlSize(.small)
+      }
       if let changes = worktree.changes {
         ChangeStats(changes: changes)
       }
@@ -581,7 +617,7 @@ private struct WorktreeRow: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(.rect)
     // Old data stays readable but reads as old.
-    .opacity(isStale ? 0.5 : 1)
+    .opacity(isStale || isArchiving ? 0.5 : 1)
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("worktree-row")
   }

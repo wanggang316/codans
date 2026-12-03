@@ -112,4 +112,43 @@ struct BrowserFeatureTests {
       $0.rowActionFailure = nil
     }
   }
+
+  @Test
+  func archiveAsksTheMacOnceAndLeavesTheRowToItsEvent() async {
+    let asked = LockIsolated<[String]>([])
+    let store = TestStore(initialState: BrowserFeature.State()) {
+      BrowserFeature()
+    } withDependencies: {
+      $0.remoteClient.archiveWorktree = { project, worktree in
+        asked.withValue { $0.append("archive \(project) \(worktree)") }
+      }
+    }
+
+    await store.send(.worktreeArchiveConfirmed(projectID: "P", worktreeID: "W")) {
+      $0.archivingWorktrees = ["W"]
+    }
+    await store.receive(\.worktreeArchiveFinished) {
+      $0.archivingWorktrees = []
+    }
+    #expect(asked.value == ["archive P W"])
+  }
+
+  @Test
+  func aRefusedArchiveSaysWhyAndFreesTheRow() async {
+    let store = TestStore(initialState: BrowserFeature.State()) {
+      BrowserFeature()
+    } withDependencies: {
+      $0.remoteClient.archiveWorktree = { _, _ in
+        throw RemoteFailure(.other, "feat is checked out for workspace Apps; archive it there")
+      }
+    }
+
+    await store.send(.worktreeArchiveConfirmed(projectID: "P", worktreeID: "W")) {
+      $0.archivingWorktrees = ["W"]
+    }
+    await store.receive(\.worktreeArchiveFinished) {
+      $0.archivingWorktrees = []
+      $0.rowActionFailure = "feat is checked out for workspace Apps; archive it there"
+    }
+  }
 }

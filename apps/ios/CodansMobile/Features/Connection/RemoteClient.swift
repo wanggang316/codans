@@ -151,6 +151,9 @@ nonisolated struct RemoteClient: Sendable {
   var renameWorktree: @Sendable (_ projectID: String, _ worktreeID: String, _ name: String) async throws -> Void
   /// `hierarchy.setWorktreePinned`: the Mac sidebar's Pin and Unpin.
   var setWorktreePinned: @Sendable (_ projectID: String, _ worktreeID: String, _ pinned: Bool) async throws -> Void
+  /// `hierarchy.archiveWorktree`: the Mac sidebar's Archive. It returns
+  /// when the Mac has hidden the worktree.
+  var archiveWorktree: @Sendable (_ projectID: String, _ worktreeID: String) async throws -> Void
 }
 
 /// Where a pane sits, as the hierarchy methods address it.
@@ -217,7 +220,8 @@ nonisolated extension RemoteClient: DependencyKey {
       closePane: { try await sessions.closePane($0) },
       activateTab: { try await sessions.activateTab($0) },
       renameWorktree: { try await sessions.renameWorktree(projectID: $0, worktreeID: $1, name: $2) },
-      setWorktreePinned: { try await sessions.setWorktreePinned(projectID: $0, worktreeID: $1, pinned: $2) }
+      setWorktreePinned: { try await sessions.setWorktreePinned(projectID: $0, worktreeID: $1, pinned: $2) },
+      archiveWorktree: { try await sessions.archiveWorktree(projectID: $0, worktreeID: $1) }
     )
   }()
 
@@ -249,7 +253,8 @@ nonisolated extension RemoteClient: DependencyKey {
     closePane: unimplemented("RemoteClient.closePane"),
     activateTab: unimplemented("RemoteClient.activateTab"),
     renameWorktree: unimplemented("RemoteClient.renameWorktree"),
-    setWorktreePinned: unimplemented("RemoteClient.setWorktreePinned")
+    setWorktreePinned: unimplemented("RemoteClient.setWorktreePinned"),
+    archiveWorktree: unimplemented("RemoteClient.archiveWorktree")
   )
 }
 
@@ -666,6 +671,18 @@ private actor LiveRemoteSessions {
     _ = try await withControl { try await $0.callRaw(.hierarchySetWorktreePinned, params: params) }
   }
 
+  /// How long the Mac may take to archive. The project's archive script
+  /// runs first, so the answer can come much later than other calls.
+  static let archiveTimeout: Duration = .seconds(180)
+
+  func archiveWorktree(projectID: String, worktreeID: String) async throws {
+    let params = ArchiveWorktreeParams(
+      id: WorktreeID(raw: try Self.uuid(worktreeID)), projectID: ProjectID(raw: try Self.uuid(projectID)))
+    _ = try await withControl {
+      try await $0.callRaw(.hierarchyArchiveWorktree, params: params, timeout: Self.archiveTimeout)
+    }
+  }
+
   func closeTab(_ location: PaneLocator) async throws {
     let params = TabLocatorParams(
       id: TabID(raw: try Self.uuid(location.tabID)), worktreeID: WorktreeID(raw: try Self.uuid(location.worktreeID)),
@@ -826,6 +843,11 @@ private actor LiveRemoteSessions {
     let id: WorktreeID
     let projectID: ProjectID
     let pinned: Bool
+  }
+
+  private struct ArchiveWorktreeParams: Encodable, Sendable {
+    let id: WorktreeID
+    let projectID: ProjectID
   }
 
   private struct TabLocatorParams: Encodable, Sendable {

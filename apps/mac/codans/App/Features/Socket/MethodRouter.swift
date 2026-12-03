@@ -284,6 +284,7 @@ public final class MethodRouter {
     case .hierarchyRenameProject: return await h.renameProject(request.params)
     case .hierarchyRenameWorktree: return await h.renameWorktree(request.params)
     case .hierarchySetWorktreePinned: return await h.setWorktreePinned(request.params)
+    case .hierarchyArchiveWorktree: return await h.archiveWorktree(request.params)
     case .hierarchyRenameTab: return await h.renameTab(request.params)
     case .hierarchyPruneWorktrees: return await h.pruneWorktrees(request.params)
     case .hierarchySplitPane: return await h.splitPane(request.params)

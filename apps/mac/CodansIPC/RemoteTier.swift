@@ -69,7 +69,10 @@ extension IPC.Method {
     // which only a device that may type needs.
     // A worktree's label and pin are catalog fields: they change how the
     // list reads and nothing on disk or in git, and the Mac can set them
-    // back.
+    // back. Archive hides a worktree and stops its terminals: the folder,
+    // the branch and the panes stay, and the Mac restores it (D79). It can
+    // run the project's archive script, which is the user's own command
+    // for this step, as `agent.launch` runs the user's own agent command.
     case .terminalSendInput, .terminalSendKey, .terminalSendEvents,
       .paneSetStreamSize, .paneClaimSize, .paneInput,
       .agentLaunch, .hierarchyCreateWorktree,
@@ -77,7 +80,7 @@ extension IPC.Method {
       .hierarchyCreateTab, .hierarchyOpenPane, .hierarchySplitPane,
       .hierarchyZoomPane, .hierarchyUnzoomPane,
       .hierarchyRenameTab, .hierarchyCloseTab, .hierarchyClosePane,
-      .hierarchyRenameWorktree, .hierarchySetWorktreePinned:
+      .hierarchyRenameWorktree, .hierarchySetWorktreePinned, .hierarchyArchiveWorktree:
       return .interactive
 
     // Never remote: destroys data, persists commands that later run as the
