@@ -20,6 +20,36 @@ Before 1.0, a breaking change bumps the minor version. Releases are dated.
 
 ### Security
 
+## [0.13.0] - 2026-12-03
+
+### Added
+
+- **Use Codans from an iPhone or iPad.** Pair a device in Settings → Remote
+  Access to see projects, open live terminals, and start agents from it. A
+  pane in use on a device shows a card on the Mac with a Take Over button.
+- **Reach the Mac from outside your network.** A new switch connects paired
+  devices through an end-to-end encrypted relay, one connection per session
+  so panes open fast. The device says why when the Mac is asleep or offline.
+- **Keep the Mac awake for paired devices.** A new Remote Access switch
+  holds off idle sleep while a device is paired, so the device can connect.
+  The display still sleeps, and closing the lid still sleeps the Mac.
+- **Cancel a clone and see why it failed.** Clone has a Cancel button while
+  it runs. Credential and SSH key failures now name the cause and show the
+  next commands to run.
+
+### Fixed
+
+- **Agents and CLIs are found through your login shell.** Codans now looks
+  them up with your account shell and its PATH, so tools that your terminal
+  finds are no longer reported as missing.
+- **Terminal text stays intact after the display wakes.** A pane could get
+  a grid of twice or half its real width on wake, and full-screen programs
+  stayed garbled.
+- **The Command Palette field takes the keyboard when it opens.** Typing
+  could go to the terminal when the palette opened from a pane.
+- **Manual skills can be picked anywhere in a prompt.** Skill suggestions in
+  New Agent and Command Queue no longer hide them after the start of a prompt.
+
 ## [0.12.1] - 2026-11-11
 
 ### Added
