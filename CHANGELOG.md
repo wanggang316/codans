@@ -20,6 +20,14 @@ Before 1.0, a breaking change bumps the minor version. Releases are dated.
 
 ### Security
 
+## [0.14.0] - 2026-12-03
+
+### Added
+
+- **A paired iPhone or iPad shows each project's icon.** The Mac now sends
+  a project's symbol and color, so the home list of the companion app
+  matches the Mac sidebar.
+
 ## [0.13.0] - 2026-12-03
 
 ### Added
