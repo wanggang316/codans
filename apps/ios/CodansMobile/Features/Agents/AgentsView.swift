@@ -53,7 +53,7 @@ struct AgentsView: View {
               Button {
                 onSelect(entry)
               } label: {
-                AgentRow(entry: entry, kind: group.kind)
+                AgentRow(entry: entry, kind: group.kind, project: store.browser.project(id: entry.projectID))
               }
               .buttonStyle(.plain)
               .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
@@ -85,21 +85,35 @@ struct AgentsView: View {
 private struct AgentRow: View {
   let entry: IPC.AgentStateEntry
   let kind: AgentGroup.Kind
+  /// The agent's project on the Mac, for its color and its remote mark.
+  let project: IPC.ProjectSummary?
 
   var body: some View {
     HStack(spacing: Theme.Space.sm) {
-      StatusDot(color: kind.color, pulses: kind == .working, size: 8)
-        .frame(width: 14)
-      let text = AgentRowText(entry)
+      AgentLogo(agent: entry.agent)
+        .frame(width: 26)
       VStack(alignment: .leading, spacing: 3) {
-        Text(text.title)
+        Text(AgentRowText.title(for: entry))
           .font(.system(size: 17))
           .foregroundStyle(Color.ink)
           .lineLimit(1)
-        Text(text.detail)
-          .font(.rowDetail)
-          .foregroundStyle(Color.inkSecondary)
-          .lineLimit(1)
+        HStack(spacing: Theme.Space.xs) {
+          Text(entry.worktreeName)
+            .foregroundStyle(Color.inkSecondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Text(entry.projectName)
+            .foregroundStyle(project?.glyphTint ?? Color.inkTertiary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          if project?.isRemote == true {
+            Image(systemName: "network")
+              .font(.system(size: 11))
+              .foregroundStyle(Color.inkTertiary)
+              .accessibilityLabel("Remote")
+          }
+        }
+        .font(.rowDetail)
       }
       Spacer(minLength: Theme.Space.xs)
       if let since = AgentRowText.date(entry.since) {
@@ -107,46 +121,30 @@ private struct AgentRow: View {
           Text(AgentRowText.elapsed(from: since, to: context.date))
             .font(.rowDetail.monospacedDigit())
             .foregroundStyle(kind == .needsInput ? Color.needsInput : Color.inkTertiary)
-            .accessibilityLabel("In this state for \(AgentRowText.elapsed(from: since, to: context.date))")
+            .accessibilityLabel("For \(AgentRowText.elapsed(from: since, to: context.date))")
         }
       }
-      Image(systemName: "chevron.right")
-        .font(.system(size: 13, weight: .semibold))
-        .foregroundStyle(Color.inkTertiary)
-        .accessibilityHidden(true)
+      AgentStateIcon(state: entry.state)
     }
     .padding(.vertical, 10)
     .contentShape(.rect)
     .accessibilityElement(children: .combine)
-    .accessibilityValue(kind.title)
     .accessibilityIdentifier("agent-row")
   }
 }
 
-/// What an agent's row says. The title is the session's or the tab's own
-/// title when it has one, else the worktree: the agent's name alone does
-/// not tell two rows apart. The detail then names what the title left out.
-struct AgentRowText: Equatable {
-  let title: String
-  let detail: String
-
-  init(_ entry: IPC.AgentStateEntry) {
-    self.init(
-      sessionTitle: entry.title, tabTitle: entry.tabTitle, agentName: entry.agentName,
-      projectName: entry.projectName, worktreeName: entry.worktreeName)
+/// What an agent's row says, as on the Mac: the session's or the tab's own
+/// title when it has one, else the agent's name. The worktree and the
+/// project follow on the second line.
+enum AgentRowText {
+  static func title(for entry: IPC.AgentStateEntry) -> String {
+    title(sessionTitle: entry.title, tabTitle: entry.tabTitle, agentName: entry.agentName)
   }
 
-  init(sessionTitle: String?, tabTitle: String?, agentName: String, projectName: String, worktreeName: String) {
-    let own = [sessionTitle, tabTitle]
+  static func title(sessionTitle: String?, tabTitle: String?, agentName: String) -> String {
+    [sessionTitle, tabTitle]
       .compactMap { $0?.trimmingCharacters(in: .whitespaces) }
-      .first { !$0.isEmpty && $0.caseInsensitiveCompare(agentName) != .orderedSame }
-    if let own {
-      title = own
-      detail = "\(agentName) · \(projectName) › \(worktreeName)"
-    } else {
-      title = worktreeName
-      detail = "\(agentName) · \(projectName)"
-    }
+      .first { !$0.isEmpty } ?? agentName
   }
 
   /// The Mac's `since` stamp, with or without fractional seconds.
