@@ -45,28 +45,30 @@ Cloudflare record is DNS only, so Caddy's Let's Encrypt certificate is what
 clients see).
 
 ```bash
-make deploy        # build linux/amd64, upload to /opt/codans-relay/releases/<sha-ts>/, activate
+make deploy        # build linux/amd64, upload the tarball, run bin/activate.sh on the VM
 ```
 
-Deploys follow the nanops-vm conventions for the VM: releases under
-`/opt/codans-relay/releases/<name>`, an atomic `current` switch by
-`/opt/codans-relay/bin/activate.sh`, and no deploy without probes.
+Deploys have the shape of the other projects on the nanops VM (inboxlm,
+cotask): one tarball to `/tmp` on the VM, then
+`/opt/codans-relay/bin/activate.sh <tarball> <name>`, with releases under
+`/opt/codans-relay/releases/<UTC timestamp>-<short sha>` and an atomic
+`current` switch. `activate.sh` updates itself from each activated release;
+`make deploy` installs it only when the VM has none yet.
 
 Merging a change under `apps/relay/` to `main` deploys it: the `relay`
 workflow runs the tests and the probe gate, then the same `make deploy` with
-the VM's deploy key from the `DEPLOY_SSH_KEY` secret, pinned to the host key
-in `DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. Both
-secrets live in the `relay` environment, whose deployment branches are
-limited to `main`. It can also be started by hand from the Actions tab.
+the `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_SSH_KEY` secrets (optionally
+`DEPLOY_PORT`, and `DEPLOY_KNOWN_HOSTS` to pin the VM's host key), and finally
+checks the public `/healthz`. The secrets are best kept in the `relay`
+environment with its deployment branches limited to `main`. The workflow can
+also be started by hand from the Actions tab.
 
 `make probes` is the gate: `deploy/healthcheck` must be well formed and hold
-at least one `http://127.0.0.1:<port>/` probe. `deploy/activate.sh` (installed
-to `bin/` by every deploy) installs the systemd unit, points `current` at the
-new release, restarts the service and runs every probe in the release's
-`deploy/healthcheck`. A release whose probes do not pass within about 15 s is
-rolled back to the one it replaced and the deploy fails. The five newest
-releases are kept on the VM. A restart drops connected Macs and phones for a
-moment; they reconnect by themselves.
+at least one `http://127.0.0.1:<port>/` probe. After the restart `activate.sh`
+runs every probe in the release's `deploy/healthcheck`. A release whose
+probes do not pass within about 15 s is rolled back to the one it replaced
+and the deploy fails. The five newest releases are kept on the VM. A restart
+drops connected Macs and phones for a moment; they reconnect by themselves.
 The Caddy snippet is installed once by hand:
 
 ```bash
