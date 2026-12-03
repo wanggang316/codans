@@ -264,10 +264,22 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     guard !isCursorFollowQueued else { return }
     isCursorFollowQueued = true
     DispatchQueue.main.async { [weak self] in
-      self?.isCursorFollowQueued = false
-      self?.followCursorRow()
-      self?.followCursor()
+      guard let self else { return }
+      self.isCursorFollowQueued = false
+      guard self.cursorIsAtRest else { return }
+      self.followCursorRow()
+      self.followCursor()
     }
+  }
+
+  /// Whether the cursor is where the program means it to be. A stream
+  /// frame can end in the middle of a redraw, with the cursor wherever the
+  /// program was drawing: following it there moves the viewport away and
+  /// back, which shows as a shake while a swipe makes the program redraw
+  /// many times a second. A synchronized update (DEC 2026) that is still
+  /// open is such a redraw, and SwiftTerm has not drawn it yet either.
+  private var cursorIsAtRest: Bool {
+    !model.view.isScrollingProgram && !model.view.getTerminal().synchronizedOutputActive
   }
 
   /// Rasterizes at the size the grid is shown at, never finer: drawing a

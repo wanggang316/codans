@@ -31,6 +31,42 @@ nonisolated enum TerminalProgramScroll {
     }
   }
 
+  /// Wheel reports waiting to be typed, as a net count of rows.
+  ///
+  /// Wheel reports commute: three rows up and one down scroll the program
+  /// two rows up in whichever order they arrive. So rows that have not left
+  /// yet are kept as one signed count, and a swipe back and forth on a slow
+  /// connection sends where the finger is, not everything it did.
+  struct Pending: Equatable, Sendable {
+    /// The most rows kept waiting: on a stalled connection the program
+    /// must not run on for screens once the reports get through.
+    static let maxRows = 96
+
+    private(set) var rows = 0
+    private var wheelUp: String?
+    private var wheelDown: String?
+
+    /// Adds `rows` (positive toward earlier content) and remembers `wheel`,
+    /// one report for that direction.
+    mutating func add(rows added: Int, wheel: String) {
+      guard added != 0 else { return }
+      if added > 0 { wheelUp = wheel } else { wheelDown = wheel }
+      rows = max(-Self.maxRows, min(Self.maxRows, rows + added))
+    }
+
+    /// The reports for every waiting row, which then wait no more; nil when
+    /// none do.
+    mutating func take() -> String? {
+      defer { rows = 0 }
+      guard rows != 0, let wheel = rows > 0 ? wheelUp : wheelDown else { return nil }
+      return String(repeating: wheel, count: abs(rows))
+    }
+
+    mutating func clear() {
+      rows = 0
+    }
+  }
+
   /// What `rows` of scrolling types: one wheel report per row, as a
   /// trackpad sends on the Mac, or one arrow key per row. Positive rows
   /// scroll toward earlier content.

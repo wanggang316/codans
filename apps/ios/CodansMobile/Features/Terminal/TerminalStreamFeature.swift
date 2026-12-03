@@ -72,6 +72,13 @@ struct TerminalStreamFeature {
     var outbox: [IPC.TerminalInputEvent] = []
     var isFlushScheduled = false
     var isSending = false
+    /// Wheel reports of a swipe over a full-screen program that have not
+    /// left yet. They do not go through `outbox`: see `sendProgramScroll`.
+    var programScroll = TerminalProgramScroll.Pending()
+    /// A scroll call left less than `programScrollPace` ago.
+    var isProgramScrollPaced = false
+    /// Scroll calls the Mac has not answered yet.
+    var programScrollsInFlight = 0
     var modifiers = ModifierLatch()
     var composeDraft = ""
     /// Compose text queued or in flight, restored into the draft if its
@@ -242,6 +249,9 @@ struct TerminalStreamFeature {
     /// toward earlier content; `wheel` is one wheel report for that
     /// direction when the program tracks the mouse.
     case programScrolled(rows: Int, wheel: String?)
+    case programScrollPaceElapsed
+    /// A scroll call was answered; with the failure when it failed.
+    case programScrollSent(RemoteFailure?)
     case modifierTapped(ModifierLatch.Modifier)
     case composeSubmitted(pressEnter: Bool)
     case flush
@@ -264,6 +274,8 @@ struct TerminalStreamFeature {
     case retry(UUID)
     case flush(UUID)
     case send(UUID)
+    case programScroll(UUID)
+    case programScrollPace(UUID)
     case toast(UUID)
     case seatWait(UUID)
     case seatSize(UUID)
@@ -273,6 +285,13 @@ struct TerminalStreamFeature {
 
   /// How long typed keys wait to share one `terminal.sendEvents` call.
   nonisolated static let flushDelay: Duration = .milliseconds(8)
+  /// The least time between two scroll calls: one per frame of a 60 Hz
+  /// display, which is as often as the program's redraw can be seen.
+  nonisolated static let programScrollPace: Duration = .milliseconds(16)
+  /// Scroll calls sent before the Mac answered the first of them. Enough
+  /// to keep the pace over a relayed connection, and few enough that a
+  /// stalled one holds back the rest.
+  nonisolated static let maxProgramScrollsInFlight = 4
   nonisolated static let toastDuration: Duration = .milliseconds(2500)
   /// Stream attempts retried before the pane shows as failed.
   nonisolated static let maxAttachRetries = 3
@@ -445,6 +464,9 @@ struct TerminalStreamFeature {
         state.outbox.removeAll()
         state.isFlushScheduled = false
         state.isSending = false
+        state.programScroll.clear()
+        state.isProgramScrollPaced = false
+        state.programScrollsInFlight = 0
         state.modifiers.clear()
         state.isTakingOver = false
         state.isSeatSizePending = false
@@ -456,6 +478,8 @@ struct TerminalStreamFeature {
           .cancel(id: CancelID.retry(state.instance)),
           .cancel(id: CancelID.flush(state.instance)),
           .cancel(id: CancelID.send(state.instance)),
+          .cancel(id: CancelID.programScroll(state.instance)),
+          .cancel(id: CancelID.programScrollPace(state.instance)),
           .cancel(id: CancelID.takeOver(state.instance)),
           .cancel(id: CancelID.seatSizePending(state.instance))
         )
@@ -519,9 +543,26 @@ struct TerminalStreamFeature {
         guard state.canSendInput else { return .none }
         // A wheel report is raw bytes, which only a seat types; through the
         // Mac's surface the swipe is arrow keys.
-        let events = TerminalProgramScroll.events(rows: rows, wheel: state.typesThroughSeat ? wheel : nil)
+        if state.typesThroughSeat, let wheel {
+          state.programScroll.add(rows: rows, wheel: wheel)
+          return sendProgramScroll(&state)
+        }
+        let events = TerminalProgramScroll.events(rows: rows, wheel: nil)
         guard !events.isEmpty else { return .none }
         return enqueue(events, &state)
+
+      case .programScrollPaceElapsed:
+        state.isProgramScrollPaced = false
+        return sendProgramScroll(&state)
+
+      case .programScrollSent(let failure):
+        state.programScrollsInFlight = max(0, state.programScrollsInFlight - 1)
+        guard let failure else { return sendProgramScroll(&state) }
+        // A swipe is not worth a toast, and its rows are not worth sending
+        // late. Without a seat the next swipe is arrow keys.
+        state.programScroll.clear()
+        if failure.kind == .unsupported { state.isSeatUnavailable = true }
+        return .none
 
       case .modifierTapped(let modifier):
         guard state.canSendInput else { return .none }
@@ -765,6 +806,43 @@ struct TerminalStreamFeature {
       await send(.seatInputFailed(batch, RemoteFailure(error)))
     }
     .cancellable(id: CancelID.send(instance))
+  }
+
+  /// Types the waiting wheel reports, at most once per `programScrollPace`
+  /// and without waiting for the Mac's answer to the call before.
+  ///
+  /// Keys wait for that answer, which keeps them in order. A swipe sends
+  /// many calls a second, and waiting made their pace the connection's
+  /// round trip: through the relay the program scrolled a few times a
+  /// second, several rows at a jump. Wheel reports need no order (see
+  /// `TerminalProgramScroll.Pending`), so they leave at the finger's pace
+  /// and only the delay is the connection's.
+  private func sendProgramScroll(_ state: inout State) -> Effect<Action> {
+    guard state.canSendInput else {
+      state.programScroll.clear()
+      return .none
+    }
+    guard !state.isProgramScrollPaced, state.programScrollsInFlight < Self.maxProgramScrollsInFlight,
+      let reports = state.programScroll.take()
+    else { return .none }
+    state.isProgramScrollPaced = true
+    state.programScrollsInFlight += 1
+    let typeBytes = remoteClient.typeBytes
+    let paneID = state.paneID
+    return .merge(
+      .run { [clock] send in
+        try await clock.sleep(for: Self.programScrollPace)
+        await send(.programScrollPaceElapsed)
+      }
+      .cancellable(id: CancelID.programScrollPace(state.instance), cancelInFlight: true),
+      .run { send in
+        try await typeBytes(paneID, Data(reports.utf8))
+        await send(.programScrollSent(nil))
+      } catch: { error, send in
+        await send(.programScrollSent(RemoteFailure(error)))
+      }
+      .cancellable(id: CancelID.programScroll(state.instance))
+    )
   }
 
   private func enqueue(_ events: [IPC.TerminalInputEvent], _ state: inout State) -> Effect<Action> {

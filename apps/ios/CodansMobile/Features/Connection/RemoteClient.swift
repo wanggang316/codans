@@ -548,10 +548,11 @@ private actor LiveRemoteSessions {
   ) async throws -> AsyncThrowingStream<IPC.TerminalStreamFrame, Error> {
     guard let target = streamTarget else { throw RemoteRPCClient.ClientError.connectionClosed }
     let generation = sessionGeneration
-    // 33 ms rather than the Mac's 16 ms: half the frames, redraws and
-    // radio wake-ups, and still smooth for a terminal.
+    // The Mac's own 16 ms, one frame of a 60 Hz display. At 33 ms a
+    // full-screen program scrolled by a swipe redrew at 30 Hz at best,
+    // each redraw up to two frames late, which read as stutter.
     let request = IPC.PaneAttachStreamRequest(
-      paneID: try Self.paneID(paneID), coalesceMillis: 33, seat: seat, claim: claim)
+      paneID: try Self.paneID(paneID), coalesceMillis: 16, seat: seat, claim: claim)
     let hello = HelloRequest(clientVersion: Self.clientVersion, clientBinary: "codans-mobile")
     let client: RemoteRPCClient
     if let mux {
