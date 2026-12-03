@@ -23,7 +23,7 @@ nonisolated struct PaneMemory: Equatable {
 
   var encoded: String {
     guard let data = try? JSONEncoder().encode(Stored(panes: panes, order: order)) else { return "" }
-    return String(decoding: data, as: UTF8.self)
+    return String(bytes: data, encoding: .utf8) ?? ""
   }
 
   func pane(inWorktree worktreeID: String) -> String? {
