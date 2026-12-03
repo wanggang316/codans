@@ -48,8 +48,18 @@ clients see).
 make deploy        # build linux/amd64, upload to /opt/codans-relay/releases/<sha-ts>/, activate
 ```
 
+Merging a change under `apps/relay/` to `main` deploys it: the `relay`
+workflow runs the tests, then the same `make deploy` with a key from the
+`RELAY_DEPLOY_SSH_KEY` secret, pinned to the host key in
+`RELAY_DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. It can
+also be started by hand from the Actions tab.
+
 `deploy/activate.sh` installs the systemd unit, points
-`/opt/codans-relay/current` at the new release and restarts the service.
+`/opt/codans-relay/current` at the new release, restarts the service and
+waits for `/healthz`. A release that does not come up within 15 s is rolled
+back to the one it replaced and the deploy fails. The five newest releases
+are kept on the VM. A restart drops connected Macs and phones for a moment;
+they reconnect by themselves.
 The Caddy snippet is installed once by hand:
 
 ```bash

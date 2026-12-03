@@ -6,8 +6,10 @@ BIN       := $(BUILD_DIR)/codans-relay
 DEPLOY_HOST := root@162.243.195.13
 DEPLOY_KEY  := ~/.ssh/deploy
 DEPLOY_ROOT := /opt/codans-relay
-SSH         := ssh -i $(DEPLOY_KEY)
-SCP         := scp -i $(DEPLOY_KEY)
+# Extra ssh/scp options; CI passes BatchMode and strict host key checking.
+SSH_OPTS    :=
+SSH         := ssh -i $(DEPLOY_KEY) $(SSH_OPTS)
+SCP         := scp -i $(DEPLOY_KEY) $(SSH_OPTS)
 
 help:
 	@echo "apps/relay Makefile targets:"
@@ -32,7 +34,8 @@ build-linux:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/codans-relay
 
 # Release dir = <git short sha>-<UTC timestamp>. activate.sh swaps the
-# `current` symlink and restarts the service. The Caddy snippet is installed
+# `current` symlink, restarts the service, waits for /healthz and rolls back
+# to the previous release if the new one does not come up. The Caddy snippet is installed
 # separately (see README), since reloading Caddy touches every site on the VM.
 deploy: build-linux
 	@set -e; \
