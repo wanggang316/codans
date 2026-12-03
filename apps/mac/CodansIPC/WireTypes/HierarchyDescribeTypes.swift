@@ -12,6 +12,42 @@ extension IPC {
     }
   }
 
+  /// `hierarchy.worktreeOptions`: what the New Worktree form of a project
+  /// offers and starts from, so a remote New Agent page can show the same
+  /// choices as the Mac's dialog.
+  public struct WorktreeOptions: Codable, Equatable, Sendable {
+    /// Refs a new branch can start from, in git's order: local branches and
+    /// remote-tracking refs.
+    public let baseRefs: [String]
+    public let localBranches: [String]
+    /// Branches a worktree of the project holds, archived ones included. A
+    /// new worktree cannot check any of them out.
+    public let heldBranches: [String]
+    /// The base ref the form preselects: the project's pinned one, else the
+    /// repository's default remote branch.
+    public let defaultBaseRef: String?
+    /// The project's effective defaults for the three switches.
+    public let fetchOrigin: Bool
+    public let copyIgnored: Bool
+    public let copyUntracked: Bool
+    /// False where copying does not apply (a project on another host).
+    public let supportsCopy: Bool
+
+    public init(
+      baseRefs: [String], localBranches: [String], heldBranches: [String], defaultBaseRef: String?,
+      fetchOrigin: Bool, copyIgnored: Bool, copyUntracked: Bool, supportsCopy: Bool
+    ) {
+      self.baseRefs = baseRefs
+      self.localBranches = localBranches
+      self.heldBranches = heldBranches
+      self.defaultBaseRef = defaultBaseRef
+      self.fetchOrigin = fetchOrigin
+      self.copyIgnored = copyIgnored
+      self.copyUntracked = copyUntracked
+      self.supportsCopy = supportsCopy
+    }
+  }
+
   /// `hierarchy.describeProject`. Ids are plain UUID strings so the CLI's
   /// `--json` prints the same shape every other verb does.
   public struct ProjectDescription: Codable, Equatable, Sendable {

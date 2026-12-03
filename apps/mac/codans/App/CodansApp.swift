@@ -1241,6 +1241,15 @@ final class AppState {
       },
       agentLauncher: { spec in
         try await hierarchyClient.launchAgent(spec)
+      },
+      worktreeBranches: { repoRoot in
+        async let refs = (try? gitWorktreeClient.branchRefs(repoRoot)) ?? []
+        async let locals = (try? gitWorktreeClient.localBranchNames(repoRoot)) ?? []
+        async let auto = (try? gitWorktreeClient.defaultRemoteBranchRef(repoRoot)) ?? nil
+        return WorktreeBranches(
+          refs: await refs,
+          localBranches: await locals.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+          defaultRemoteRef: await auto)
       }
     )
   }

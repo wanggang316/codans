@@ -28,6 +28,7 @@ struct RemoteTierTests {
     .hierarchyDescribeTab: .readOnly,
     .hierarchyDescribePane: .readOnly,
     .hierarchyResolveAlias: .readOnly,
+    .hierarchyWorktreeOptions: .readOnly,
     .hierarchyResolvePaneLabel: .readOnly,
     .hierarchyResolveWorktreeGlob: .readOnly,
     .hierarchyActivateWorktree: .interactive,
