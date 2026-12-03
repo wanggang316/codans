@@ -509,6 +509,12 @@ private struct ProjectHeaderRow: View {
         .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(Color.ink)
         .lineLimit(1)
+      if project.isRemote {
+        Image(systemName: ProjectMark.remoteSymbol)
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(Color.inkSecondary)
+          .accessibilityLabel("Remote")
+      }
       if let disclosure {
         Image(systemName: "chevron.right")
           .font(.system(size: 11, weight: .bold))
@@ -538,7 +544,7 @@ private struct WorktreeRow: View {
 
   var body: some View {
     HStack(spacing: Theme.Space.sm) {
-      WorktreeGlyph(worktree: worktree)
+      WorktreeGlyph(worktree: worktree, hasUnread: accessories.hasUnread)
         .frame(width: HomeMetrics.glyphWidth)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 5) {
@@ -570,9 +576,6 @@ private struct WorktreeRow: View {
       if let pullRequest = worktree.pullRequest {
         PullRequestTag(pullRequest: pullRequest)
       }
-      if accessories.hasUnread {
-        UnreadMark()
-      }
     }
     .padding(.vertical, 9)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -596,27 +599,60 @@ private struct WorktreeRow: View {
   }
 }
 
-/// The row's leading mark, as on the Mac: the Pull Request's state when the
-/// branch has one, else a star for the main checkout and a branch for the
-/// others.
+/// The row's leading mark, the Mac's `WorktreeRowIcon`: a bell while the
+/// worktree has unread notifications, else the Pull Request's state when
+/// the branch has one, else a star for the main checkout and the branch
+/// mark for the others, in amber for a pinned worktree. The Pull Request
+/// and branch marks are the Mac's own assets.
 private struct WorktreeGlyph: View {
   let worktree: IPC.WorktreeSummary
+  let hasUnread: Bool
 
   var body: some View {
-    Image(systemName: symbol)
-      .font(.system(size: 14, weight: .medium))
-      .foregroundStyle(worktree.pullRequest?.tint ?? Color.inkSecondary)
+    image
+      .foregroundStyle(tint)
       .accessibilityLabel(label)
   }
 
-  private var symbol: String {
-    if worktree.pullRequest != nil { return "arrow.triangle.pull" }
-    return worktree.isMain == true ? "star.fill" : "arrow.triangle.branch"
+  @ViewBuilder
+  private var image: some View {
+    if hasUnread {
+      symbol("bell.fill")
+    } else if let pullRequest = worktree.pullRequest {
+      asset(pullRequest.rowIconName)
+    } else if worktree.isMain == true {
+      symbol("star.fill")
+    } else {
+      asset("git-branch")
+    }
+  }
+
+  private func symbol(_ name: String) -> some View {
+    // The view carries the label.
+    // swiftlint:disable:next accessibility_label_for_image
+    Image(systemName: name)
+      .font(.system(size: 14, weight: .medium))
+  }
+
+  private func asset(_ name: String) -> some View {
+    // swiftlint:disable:next accessibility_label_for_image
+    Image(name)
+      .renderingMode(.template)
+      .resizable()
+      .scaledToFit()
+      .frame(width: 17, height: 17)
+  }
+
+  private var tint: Color {
+    if hasUnread { return .needsInput }
+    if let pullRequest = worktree.pullRequest { return pullRequest.tint }
+    return worktree.isPinned && worktree.isMain != true ? .needsInput : .inkSecondary
   }
 
   private var label: String {
-    if let pullRequest = worktree.pullRequest { return pullRequest.spokenState }
-    return worktree.isMain == true ? "Main checkout" : "Worktree"
+    let unread = hasUnread ? "Unread notifications, " : ""
+    if let pullRequest = worktree.pullRequest { return unread + pullRequest.spokenState }
+    return unread + (worktree.isMain == true ? "Main checkout" : "Worktree")
   }
 }
 
@@ -673,6 +709,16 @@ extension IPC.PullRequestSummary {
     case "merged": return .merged
     case "closed": return .failure
     default: return .working
+    }
+  }
+
+  /// The Mac's asset for the Pull Request's state.
+  fileprivate var rowIconName: String {
+    if isDraft, state == "open" { return "git-pull-request-draft" }
+    switch state {
+    case "merged": return "git-merge"
+    case "closed": return "git-pull-request-closed"
+    default: return "git-pull-request"
     }
   }
 

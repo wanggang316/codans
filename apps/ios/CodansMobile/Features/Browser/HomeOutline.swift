@@ -21,10 +21,10 @@ nonisolated enum HomeFilter: String, CaseIterable, Equatable {
 
   var symbol: String {
     switch self {
-    case .all: return "square.grid.2x2"
-    case .remote: return "network"
-    case .workspace: return "square.stack.3d.up"
-    case .unread: return "bell"
+    case .all: return "square.grid.2x2.fill"
+    case .remote: return ProjectMark.remoteSymbol
+    case .workspace: return "square.stack.3d.up.fill"
+    case .unread: return "bell.fill"
     case .pullRequests: return "arrow.triangle.pull"
     }
   }
