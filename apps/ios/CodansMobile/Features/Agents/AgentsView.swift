@@ -90,17 +90,26 @@ private struct AgentRow: View {
     HStack(spacing: Theme.Space.sm) {
       StatusDot(color: kind.color, pulses: kind == .working, size: 8)
         .frame(width: 14)
+      let text = AgentRowText(entry)
       VStack(alignment: .leading, spacing: 3) {
-        Text(entry.title ?? entry.tabTitle ?? entry.agentName)
+        Text(text.title)
           .font(.system(size: 17))
           .foregroundStyle(Color.ink)
           .lineLimit(1)
-        Text("\(entry.agentName) · \(entry.projectName) › \(entry.worktreeName)")
+        Text(text.detail)
           .font(.rowDetail)
           .foregroundStyle(Color.inkSecondary)
           .lineLimit(1)
       }
       Spacer(minLength: Theme.Space.xs)
+      if let since = AgentRowText.date(entry.since) {
+        TimelineView(.everyMinute) { context in
+          Text(AgentRowText.elapsed(from: since, to: context.date))
+            .font(.rowDetail.monospacedDigit())
+            .foregroundStyle(kind == .needsInput ? Color.needsInput : Color.inkTertiary)
+            .accessibilityLabel("In this state for \(AgentRowText.elapsed(from: since, to: context.date))")
+        }
+      }
       Image(systemName: "chevron.right")
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(Color.inkTertiary)
@@ -111,5 +120,48 @@ private struct AgentRow: View {
     .accessibilityElement(children: .combine)
     .accessibilityValue(kind.title)
     .accessibilityIdentifier("agent-row")
+  }
+}
+
+/// What an agent's row says. The title is the session's or the tab's own
+/// title when it has one, else the worktree: the agent's name alone does
+/// not tell two rows apart. The detail then names what the title left out.
+struct AgentRowText: Equatable {
+  let title: String
+  let detail: String
+
+  init(_ entry: IPC.AgentStateEntry) {
+    self.init(
+      sessionTitle: entry.title, tabTitle: entry.tabTitle, agentName: entry.agentName,
+      projectName: entry.projectName, worktreeName: entry.worktreeName)
+  }
+
+  init(sessionTitle: String?, tabTitle: String?, agentName: String, projectName: String, worktreeName: String) {
+    let own = [sessionTitle, tabTitle]
+      .compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+      .first { !$0.isEmpty && $0.caseInsensitiveCompare(agentName) != .orderedSame }
+    if let own {
+      title = own
+      detail = "\(agentName) · \(projectName) › \(worktreeName)"
+    } else {
+      title = worktreeName
+      detail = "\(agentName) · \(projectName)"
+    }
+  }
+
+  /// The Mac's `since` stamp, with or without fractional seconds.
+  static func date(_ stamp: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return fractional.date(from: stamp) ?? ISO8601DateFormatter().date(from: stamp)
+  }
+
+  /// How long, in one short unit: "now", "5m", "2h", "3d".
+  static func elapsed(from start: Date, to now: Date) -> String {
+    let minutes = Int(now.timeIntervalSince(start) / 60)
+    if minutes < 1 { return "now" }
+    if minutes < 60 { return "\(minutes)m" }
+    if minutes < 60 * 24 { return "\(minutes / 60)h" }
+    return "\(minutes / (60 * 24))d"
   }
 }

@@ -94,6 +94,7 @@ struct PrimaryCircleButton: View {
           Image(systemName: systemImage)
             .font(.system(size: size * 0.44, weight: .semibold))
             .foregroundStyle(isEnabled ? Color.onInk : Color.inkTertiary)
+            .accessibilityHidden(true)
         }
       }
       .frame(width: size, height: size)

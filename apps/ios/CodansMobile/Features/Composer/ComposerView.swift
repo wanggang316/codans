@@ -132,10 +132,12 @@ struct ComposerSheet: View {
 
       Menu {
         ForEach(projects, id: \.id) { project in
-          Button(project.name) { select(project) }
+          Button(project.name, systemImage: project.glyphSymbol) { select(project) }
         }
       } label: {
-        ContextRow(symbol: "folder", title: project?.name ?? "Choose a project", isMenu: true)
+        ContextRow(
+          symbol: project?.glyphSymbol ?? "folder", tint: project?.glyphTint,
+          title: project?.name ?? "Choose a project", isMenu: true)
       }
       .accessibilityIdentifier("composer-project")
 
@@ -484,11 +486,12 @@ struct ComposerSheet: View {
 
 private struct ContextGlyph: View {
   let symbol: String
+  var tint: Color?
 
   var body: some View {
     Image(systemName: symbol)
       .font(.system(size: 18, weight: .regular))
-      .foregroundStyle(Color.inkSecondary)
+      .foregroundStyle(tint ?? Color.inkSecondary)
       .frame(width: 26)
       .accessibilityHidden(true)
   }
@@ -513,12 +516,14 @@ private struct OptionSwitch: View {
 
 private struct ContextRow: View {
   let symbol: String
+  /// A project's own color; nil keeps the row's plain tint.
+  var tint: Color?
   let title: String
   var isMenu = false
 
   var body: some View {
     HStack(spacing: 14) {
-      ContextGlyph(symbol: symbol)
+      ContextGlyph(symbol: symbol, tint: tint)
       Text(title)
         .font(.system(size: 17))
         .foregroundStyle(Color.ink)
