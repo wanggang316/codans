@@ -1,18 +1,21 @@
 # Test apps/relay on every change, and deploy it to relay.codans.dev when the
 # change lands on main.
 #
-# The deploy is `make -C apps/relay deploy`, the same command used by hand:
-# it uploads a release to the VM and runs deploy/activate.sh there, which
-# restarts the service, waits for /healthz and rolls back to the previous
-# release if the new one does not come up. A restart drops every connected
+# The deploy follows the nanops-vm conventions for the VM: CI uploads a
+# release tarball and calls /opt/codans-relay/bin/activate.sh, and nothing is
+# deployed without probes. It is `make -C apps/relay deploy`, the same command
+# used by hand: it checks deploy/healthcheck, uploads the release and runs
+# activate.sh on the VM, which restarts the service, runs every probe in
+# deploy/healthcheck and rolls back to the previous release if one fails. A restart drops every connected
 # Mac and phone for a moment; they reconnect by themselves.
 #
 # Secrets, kept in the `relay` environment with its deployment branches
 # limited to `main`, so that no other branch's workflow can read them (the
 # repository is public; fork pull requests get no secrets either way):
-#   RELAY_DEPLOY_SSH_KEY      private key allowed to log in as the deploy user
-#   RELAY_DEPLOY_KNOWN_HOSTS  the VM's known_hosts line(s); the job refuses to
-#                             connect to a host key that is not listed
+#   DEPLOY_SSH_KEY      the VM's deploy key (root login), under the name the
+#                       nanops-vm convention gives it in every project repo
+#   DEPLOY_KNOWN_HOSTS  the VM's known_hosts line(s); the job refuses to
+#                       connect to a host key that is not listed
 # Without them the deploy job fails at its first step and nothing is touched.
 name: relay
 
@@ -47,6 +50,9 @@ jobs:
 
       - run: make test
 
+      # The nanops-vm probe gate, also on pull requests.
+      - run: make probes
+
   deploy:
     # Never from a pull request, and by hand only from main.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -72,11 +78,11 @@ jobs:
 
       - name: Install the deploy key
         env:
-          SSH_KEY: ${{ secrets.RELAY_DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.RELAY_DEPLOY_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
-            echo "::error::Set the RELAY_DEPLOY_SSH_KEY and RELAY_DEPLOY_KNOWN_HOSTS secrets to deploy the relay."
+            echo "::error::Set the DEPLOY_SSH_KEY and DEPLOY_KNOWN_HOSTS secrets in the relay environment to deploy the relay."
             exit 1
           fi
           install -d -m 700 ~/.ssh
@@ -87,8 +93,8 @@ jobs:
       - name: Deploy
         run: make deploy DEPLOY_KEY="$HOME/.ssh/relay_deploy" SSH_OPTS="-o BatchMode=yes -o StrictHostKeyChecking=yes"
 
-      # activate.sh checked the service on the VM; this checks what clients
-      # see, through Caddy and TLS.
+      # activate.sh ran the probes from the VM; this checks what clients see
+      # from outside it, through DNS, Caddy and TLS.
       - name: Check the public endpoint
         run: |
           for attempt in $(seq 1 10); do
