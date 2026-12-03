@@ -51,7 +51,9 @@ make deploy        # build linux/amd64, upload to /opt/codans-relay/releases/<sh
 Merging a change under `apps/relay/` to `main` deploys it: the `relay`
 workflow runs the tests, then the same `make deploy` with a key from the
 `RELAY_DEPLOY_SSH_KEY` secret, pinned to the host key in
-`RELAY_DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. It can
+`RELAY_DEPLOY_KNOWN_HOSTS`, and finally checks the public `/healthz`. Both
+secrets live in the `relay` environment, whose deployment branches are
+limited to `main`. It can
 also be started by hand from the Actions tab.
 
 `deploy/activate.sh` installs the systemd unit, points
