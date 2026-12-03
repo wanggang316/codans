@@ -145,6 +145,11 @@ nonisolated struct RemoteClient: Sendable {
   /// `hierarchy.activateTab`: shows the tab on the Mac, which opens its
   /// panes' terminals there.
   var activateTab: @Sendable (_ tabID: String) async throws -> Void
+  /// `hierarchy.renameWorktree`: the worktree's label in the list; its
+  /// path and branch stay.
+  var renameWorktree: @Sendable (_ projectID: String, _ worktreeID: String, _ name: String) async throws -> Void
+  /// `hierarchy.setWorktreePinned`: the Mac sidebar's Pin and Unpin.
+  var setWorktreePinned: @Sendable (_ projectID: String, _ worktreeID: String, _ pinned: Bool) async throws -> Void
 }
 
 /// Where a pane sits, as the hierarchy methods address it.
@@ -204,7 +209,9 @@ nonisolated extension RemoteClient: DependencyKey {
       renameTab: { try await sessions.renameTab($0, name: $1) },
       closeTab: { try await sessions.closeTab($0) },
       closePane: { try await sessions.closePane($0) },
-      activateTab: { try await sessions.activateTab($0) }
+      activateTab: { try await sessions.activateTab($0) },
+      renameWorktree: { try await sessions.renameWorktree(projectID: $0, worktreeID: $1, name: $2) },
+      setWorktreePinned: { try await sessions.setWorktreePinned(projectID: $0, worktreeID: $1, pinned: $2) }
     )
   }()
 
@@ -234,7 +241,9 @@ nonisolated extension RemoteClient: DependencyKey {
     renameTab: unimplemented("RemoteClient.renameTab"),
     closeTab: unimplemented("RemoteClient.closeTab"),
     closePane: unimplemented("RemoteClient.closePane"),
-    activateTab: unimplemented("RemoteClient.activateTab")
+    activateTab: unimplemented("RemoteClient.activateTab"),
+    renameWorktree: unimplemented("RemoteClient.renameWorktree"),
+    setWorktreePinned: unimplemented("RemoteClient.setWorktreePinned")
   )
 }
 
@@ -526,6 +535,20 @@ private actor LiveRemoteSessions {
     _ = try await withControl { try await $0.callRaw(.hierarchyRenameTab, params: params) }
   }
 
+  func renameWorktree(projectID: String, worktreeID: String, name: String) async throws {
+    let params = RenameWorktreeParams(
+      id: WorktreeID(raw: try Self.uuid(worktreeID)), projectID: ProjectID(raw: try Self.uuid(projectID)),
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+    _ = try await withControl { try await $0.callRaw(.hierarchyRenameWorktree, params: params) }
+  }
+
+  func setWorktreePinned(projectID: String, worktreeID: String, pinned: Bool) async throws {
+    let params = SetWorktreePinnedParams(
+      id: WorktreeID(raw: try Self.uuid(worktreeID)), projectID: ProjectID(raw: try Self.uuid(projectID)),
+      pinned: pinned)
+    _ = try await withControl { try await $0.callRaw(.hierarchySetWorktreePinned, params: params) }
+  }
+
   func closeTab(_ location: PaneLocator) async throws {
     let params = TabLocatorParams(
       id: TabID(raw: try Self.uuid(location.tabID)), worktreeID: WorktreeID(raw: try Self.uuid(location.worktreeID)),
@@ -674,6 +697,18 @@ private actor LiveRemoteSessions {
     let worktreeID: WorktreeID
     let projectID: ProjectID
     let name: String?
+  }
+
+  private struct RenameWorktreeParams: Encodable, Sendable {
+    let id: WorktreeID
+    let projectID: ProjectID
+    let name: String
+  }
+
+  private struct SetWorktreePinnedParams: Encodable, Sendable {
+    let id: WorktreeID
+    let projectID: ProjectID
+    let pinned: Bool
   }
 
   private struct TabLocatorParams: Encodable, Sendable {

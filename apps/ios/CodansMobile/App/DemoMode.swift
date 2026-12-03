@@ -241,7 +241,7 @@ enum DemoMode {
         renameTab: { _, _ in },
         closeTab: { _ in },
         closePane: { _ in },
-        activateTab: { _ in }
+        activateTab: { _ in }, renameWorktree: { _, _, _ in }, setWorktreePinned: { _, _, _ in }
       )
     }
   }
