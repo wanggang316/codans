@@ -17,7 +17,15 @@ nonisolated enum GatewayDiscovery {
   static let defaultTimeout: Duration = .seconds(8)
   /// After the first qualifying result, how long to keep browsing for the
   /// rest (a stale record and the live one arrive separately).
-  static let settleDelay: DispatchTimeInterval = .milliseconds(750)
+  /// The candidates are raced (`CandidateRace`), so a stale record costs
+  /// nothing once both are known; the wait only has to cover the two
+  /// arriving in separate browse updates.
+  static let settleDelay: DispatchTimeInterval = .milliseconds(400)
+  /// How long Bonjour gets when the pairing has a relay to fall back on. A
+  /// Mac on the same network answers within a few hundred milliseconds;
+  /// everything past that is time a phone away from home spends waiting
+  /// before the relay is even tried.
+  static let relayBackedTimeout: Duration = .milliseconds(1000)
 
   /// One browse result, reduced to what matching needs.
   struct Offer: Equatable {
@@ -128,5 +136,35 @@ nonisolated enum GatewayDiscovery {
       )
     }
     return RemoteFailure(.other, "Browsing the local network failed: \(error.localizedDescription)")
+  }
+}
+
+/// Whether the phone has an interface a Mac on the same network could be
+/// reached through. Bonjour finds nothing over cellular, so without Wi-Fi
+/// or Ethernet the LAN look is skipped.
+nonisolated enum LocalNetworkPath {
+  static func isAvailable() async -> Bool {
+    let monitor = NWPathMonitor()
+    let pending = OSAllocatedUnfairLock<CheckedContinuation<Bool, Never>?>(initialState: nil)
+    let finish: @Sendable (Bool) -> Void = { value in
+      pending.withLock { slot -> CheckedContinuation<Bool, Never>? in
+        defer { slot = nil }
+        return slot
+      }?.resume(returning: value)
+    }
+    defer { monitor.cancel() }
+    return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+      pending.withLock { $0 = continuation }
+      monitor.pathUpdateHandler = { path in
+        finish(path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+      }
+      monitor.start(queue: DispatchQueue(label: "com.gumpw.codans.mobile.path"))
+      // The first update arrives at once; this only covers a monitor that
+      // never reports, and then the LAN look goes ahead as before.
+      Task {
+        try? await Task.sleep(for: .milliseconds(300))
+        finish(true)
+      }
+    }
   }
 }
