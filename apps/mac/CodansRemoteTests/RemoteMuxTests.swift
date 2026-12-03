@@ -33,9 +33,14 @@ struct MuxPair: Sendable {
     return (opened, accepted)
   }
 
-  static func read(_ count: Int, from iterator: inout AsyncStream<Data>.Iterator) async -> Data {
+  /// Reads until `count` bytes arrived or the stream ended. A stream may be
+  /// read again afterwards: what it buffered stays with the stream.
+  static func read(_ count: Int, from stream: AsyncStream<Data>) async -> Data {
     var data = Data()
-    while data.count < count, let chunk = await iterator.next() { data.append(chunk) }
+    for await chunk in stream {
+      data.append(chunk)
+      if data.count >= count { break }
+    }
     return data
   }
 }
@@ -47,23 +52,23 @@ struct RemoteMuxTests {
     var buffer = RemoteMux.encode(frame) + RemoteMux.encode(RemoteMux.Frame(type: .close, channel: 7))
     let partial = buffer.prefix(11)
     var incomplete = Data(partial)
-    #expect(try RemoteMux.decode(from: &incomplete) == nil)
-    #expect(try RemoteMux.decode(from: &buffer) == frame)
-    #expect(try RemoteMux.decode(from: &buffer) == RemoteMux.Frame(type: .close, channel: 7))
+    #expect(try RemoteMux.decode(from: incomplete) == nil)
+    #expect(try RemoteMux.decode(from: buffer) == frame)
+    #expect(try RemoteMux.decode(from: buffer) == RemoteMux.Frame(type: .close, channel: 7))
     #expect(buffer.isEmpty)
   }
 
   @Test
   func malformedFramesAreRejected() {
     var unknown = Data([9, 0, 0, 0, 1, 0, 0, 0, 0])
-    #expect(throws: RemoteMux.FrameError.unknownType(9)) { try RemoteMux.decode(from: &unknown) }
+    #expect(throws: RemoteMux.FrameError.unknownType(9)) { try RemoteMux.decode(from: unknown) }
     var oversized = Data([2, 0, 0, 0, 1, 0, 1, 0, 0])
     #expect(throws: RemoteMux.FrameError.badLength(type: 2, length: 65536)) {
-      try RemoteMux.decode(from: &oversized)
+      try RemoteMux.decode(from: oversized)
     }
     var openWithPayload = Data([1, 0, 0, 0, 1, 0, 0, 0, 1, 0])
     #expect(throws: RemoteMux.FrameError.badLength(type: 1, length: 1)) {
-      try RemoteMux.decode(from: &openWithPayload)
+      try RemoteMux.decode(from: openWithPayload)
     }
   }
 
@@ -77,14 +82,14 @@ struct RemoteMuxTests {
     try await second.server.write(Data("TWO".utf8))
     try await first.server.write(Data("ONE".utf8))
 
-    var firstServer = first.server.makeReader().makeAsyncIterator()
-    var secondServer = second.server.makeReader().makeAsyncIterator()
-    var firstClient = first.client.makeReader().makeAsyncIterator()
-    var secondClient = second.client.makeReader().makeAsyncIterator()
-    #expect(await MuxPair.read(3, from: &firstServer) == Data("one".utf8))
-    #expect(await MuxPair.read(3, from: &secondServer) == Data("two".utf8))
-    #expect(await MuxPair.read(3, from: &firstClient) == Data("ONE".utf8))
-    #expect(await MuxPair.read(3, from: &secondClient) == Data("TWO".utf8))
+    let firstServer = first.server.makeReader()
+    let secondServer = second.server.makeReader()
+    let firstClient = first.client.makeReader()
+    let secondClient = second.client.makeReader()
+    #expect(await MuxPair.read(3, from: firstServer) == Data("one".utf8))
+    #expect(await MuxPair.read(3, from: secondServer) == Data("two".utf8))
+    #expect(await MuxPair.read(3, from: firstClient) == Data("ONE".utf8))
+    #expect(await MuxPair.read(3, from: secondClient) == Data("TWO".utf8))
     await pair.client.close()
   }
 
@@ -98,8 +103,8 @@ struct RemoteMuxTests {
     let writers = [UInt8(1), UInt8(2)].map { byte in
       Task { try await channel.client.write(Data(repeating: byte, count: size)) }
     }
-    var reader = channel.server.makeReader().makeAsyncIterator()
-    let received = await MuxPair.read(size * 2, from: &reader)
+    let reader = channel.server.makeReader()
+    let received = await MuxPair.read(size * 2, from: reader)
     for writer in writers { try await writer.value }
     #expect(received.count == size * 2)
     let firstHalf = received.prefix(size)
@@ -123,13 +128,13 @@ struct RemoteMuxTests {
     // The busy channel's consumer is not reading: the writer must park at
     // the window instead of buffering everything on the other side.
     try await quiet.server.write(Data("ping".utf8))
-    var quietReader = quiet.client.makeReader().makeAsyncIterator()
-    #expect(await MuxPair.read(4, from: &quietReader) == Data("ping".utf8))
+    let quietReader = quiet.client.makeReader()
+    #expect(await MuxPair.read(4, from: quietReader) == Data("ping".utf8))
     try await Task.sleep(for: .milliseconds(200))
     #expect(!writer.isCancelled)
 
-    var busyReader = busy.client.makeReader().makeAsyncIterator()
-    let received = await MuxPair.read(total, from: &busyReader)
+    let busyReader = busy.client.makeReader()
+    let received = await MuxPair.read(total, from: busyReader)
     try await writer.value
     #expect(received.count == total)
     await pair.client.close()
@@ -142,9 +147,9 @@ struct RemoteMuxTests {
     try await channel.client.write(Data("bye".utf8))
     channel.client.close()
 
-    var reader = channel.server.makeReader().makeAsyncIterator()
-    #expect(await MuxPair.read(3, from: &reader) == Data("bye".utf8))
-    #expect(await reader.next() == nil)
+    let reader = channel.server.makeReader()
+    #expect(await MuxPair.read(3, from: reader) == Data("bye".utf8))
+    #expect(await MuxPair.read(1, from: reader).isEmpty)
     await #expect(throws: RemoteMuxSession.MuxError.closed) {
       try await channel.server.write(Data("late".utf8))
     }
@@ -167,11 +172,11 @@ struct RemoteMuxTests {
   func closingTheSessionEndsEveryChannel() async throws {
     let pair = MuxPair()
     let channel = try await pair.channel()
-    var serverReader = channel.server.makeReader().makeAsyncIterator()
-    var clientReader = channel.client.makeReader().makeAsyncIterator()
+    let serverReader = channel.server.makeReader()
+    let clientReader = channel.client.makeReader()
     await pair.client.close()
-    #expect(await clientReader.next() == nil)
-    #expect(await serverReader.next() == nil)
+    #expect(await MuxPair.read(1, from: clientReader).isEmpty)
+    #expect(await MuxPair.read(1, from: serverReader).isEmpty)
     await #expect(throws: RemoteMuxSession.MuxError.closed) {
       try await channel.server.write(Data("x".utf8))
     }
