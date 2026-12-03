@@ -232,6 +232,57 @@ struct RemoteGatewayServerTests {
     #expect(gateway.status == .forcedOff)
   }
 
+  /// The Mac is kept awake only while all three hold: remote access is on,
+  /// the switch is on, and a device is paired. Each begin is ended once.
+  @Test
+  func keepsTheMacAwakeOnlyWhileADeviceCouldConnect() throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let log = SleepBlockerLog()
+    let gateway = Self.makeGateway(store: store, sleepBlocker: log.blocker)
+    defer { gateway.setEnabled(false) }
+
+    gateway.setKeepsAwake(true)
+    #expect(!gateway.isKeepingAwake)
+    gateway.setEnabled(true)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events.isEmpty)
+
+    let payload = try gateway.pairNewDevice()
+    #expect(gateway.isKeepingAwake)
+    #expect(log.events == ["begin"])
+
+    gateway.setKeepsAwake(true)
+    #expect(log.events == ["begin"])
+    gateway.setKeepsAwake(false)
+    #expect(!gateway.isKeepingAwake)
+    gateway.setKeepsAwake(true)
+    #expect(log.events == ["begin", "end", "begin"])
+
+    store.revoke(payload.deviceID)
+    #expect(!gateway.isKeepingAwake)
+    _ = try gateway.pairNewDevice()
+    gateway.setEnabled(false)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events == ["begin", "end", "begin", "end", "begin", "end"])
+  }
+
+  @Test
+  func keepAwakeIsIgnoredWhileTheGatewayIsForcedOff() throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let log = SleepBlockerLog()
+    let gateway = Self.makeGateway(
+      store: store, environment: ["CODANS_REMOTE_DISABLED": "1"], sleepBlocker: log.blocker)
+    _ = try store.beginPairing()
+    gateway.setKeepsAwake(true)
+    gateway.setEnabled(true)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events.isEmpty)
+  }
+
   @Test
   func debugAndReleaseAdvertiseDistinctNames() throws {
     let dir = try Self.makeTempDir()
@@ -301,11 +352,20 @@ struct RemoteGatewayServerTests {
 
   private static func makeGateway(
     store: PairedDeviceStore,
-    environment: [String: String] = [:]
+    environment: [String: String] = [:],
+    sleepBlocker: SystemSleepBlocker = SystemSleepBlocker(begin: {}, end: {})
   ) -> RemoteGatewayServer {
     RemoteGatewayServer(
       router: makeRouter(), devices: store, environment: environment, hostName: "Test", scope: .loopback,
-      relaySecrets: InMemoryRelaySecretStore(secret: Data(repeating: 7, count: 32)))
+      relaySecrets: InMemoryRelaySecretStore(secret: Data(repeating: 7, count: 32)), sleepBlocker: sleepBlocker)
+  }
+
+  @MainActor
+  private final class SleepBlockerLog {
+    var events: [String] = []
+    var blocker: SystemSleepBlocker {
+      SystemSleepBlocker(begin: { self.events.append("begin") }, end: { self.events.append("end") })
+    }
   }
 
   private static func waitUntilListening(_ gateway: RemoteGatewayServer) async throws -> NWEndpoint.Port {

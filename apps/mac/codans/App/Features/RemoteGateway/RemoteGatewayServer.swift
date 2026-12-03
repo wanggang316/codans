@@ -58,11 +58,15 @@ final class RemoteGatewayServer {
   let isForcedOff: Bool
   /// The relay connection while access from outside the LAN is allowed.
   private(set) var relay: RelayConnector?
+  /// Whether the gateway is keeping the Mac from idle sleep right now.
+  private(set) var isKeepingAwake = false
 
   @ObservationIgnored private let router: MethodRouter
   @ObservationIgnored private let scope: Scope
   @ObservationIgnored private var isEnabled = false
   @ObservationIgnored private var isRelayAllowed = false
+  @ObservationIgnored private var keepsAwake = false
+  @ObservationIgnored private let sleepBlocker: SystemSleepBlocker
   @ObservationIgnored private let relaySecrets: RelaySecretStore
   @ObservationIgnored private let relayBaseURL: String
   @ObservationIgnored private var listener: NWListener?
@@ -93,7 +97,8 @@ final class RemoteGatewayServer {
     hostName: String = RemoteGatewayServer.defaultHostName(),
     scope: Scope = .lan,
     revokedGracePeriod: Duration = RemoteGatewayServer.defaultRevokedGracePeriod,
-    relaySecrets: RelaySecretStore = KeychainRelaySecretStore()
+    relaySecrets: RelaySecretStore = KeychainRelaySecretStore(),
+    sleepBlocker: SystemSleepBlocker = .processActivity()
   ) {
     self.router = router
     self.scope = scope
@@ -102,6 +107,7 @@ final class RemoteGatewayServer {
     self.channel = channel
     self.isForcedOff = environment[CodansEnvironment.Key.remoteDisabled.rawValue] == "1"
     self.relaySecrets = relaySecrets
+    self.sleepBlocker = sleepBlocker
     self.relayBaseURL =
       environment[CodansEnvironment.Key.relayURL.rawValue].flatMap { $0.isEmpty ? nil : $0 } ?? RemoteRelay.defaultURL
     self.serviceName = RemoteBonjour.serviceName(
@@ -109,6 +115,7 @@ final class RemoteGatewayServer {
     devices.onCredentialsChanged = { [weak self] in
       self?.reconcileListener()
       self?.reconcileRelay()
+      self?.reconcileSleepBlocker()
     }
     devices.onRevoked = { [weak self] id in self?.deviceRevoked(id) }
     // The phone shows its input controls from the permission in its
@@ -135,6 +142,27 @@ final class RemoteGatewayServer {
       for id in Array(connections.keys) { closeConnection(id) }
     }
     reconcileRelay()
+    reconcileSleepBlocker()
+  }
+
+  /// Follows the "keep this Mac awake" switch. Only in effect while the
+  /// gateway is enabled and a device is paired: with nobody to connect
+  /// there is nothing to stay awake for.
+  func setKeepsAwake(_ keepsAwake: Bool) {
+    self.keepsAwake = keepsAwake
+    reconcileSleepBlocker()
+  }
+
+  private func reconcileSleepBlocker() {
+    let wanted = isEnabled && !isForcedOff && keepsAwake && !devices.credentials().isEmpty
+    guard wanted != isKeepingAwake else { return }
+    isKeepingAwake = wanted
+    if wanted {
+      sleepBlocker.begin()
+    } else {
+      sleepBlocker.end()
+    }
+    logger.info("keeping the Mac awake: \(wanted, privacy: .public)")
   }
 
   /// Follows the "access from outside this network" switch. Only in effect

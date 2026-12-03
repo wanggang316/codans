@@ -1505,6 +1505,7 @@ final class AppState {
       devices: PairedDeviceStore(keys: KeychainRemoteKeyStore())
     )
     gateway.setRelayAllowed(settingsStore.settings.remoteAccess.allowsRelay)
+    gateway.setKeepsAwake(settingsStore.settings.remoteAccess.keepsAwake)
     gateway.setEnabled(settingsStore.settings.remoteAccess.enabled)
     self.remoteGateway = gateway
   }
