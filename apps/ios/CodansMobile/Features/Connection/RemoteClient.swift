@@ -4,6 +4,7 @@ import CodansRemote
 import ComposableArchitecture
 import Foundation
 import Network
+import os
 
 /// What a successful connect learned from the Mac.
 nonisolated struct RemoteSessionInfo: Equatable, Sendable {
@@ -173,8 +174,13 @@ nonisolated extension RemoteClient: DependencyKey {
       // With a relay to fall back on, Bonjour gets a short look first.
       discover: { gateway in
         if DemoMode.forcesRelay, gateway.relay != nil { throw RemoteFailure.macNotFound(gateway.displayName) }
+        // On cellular alone there is no local network to browse: go
+        // straight to the relay instead of waiting out the Bonjour look.
+        if gateway.relay != nil, await !LocalNetworkPath.isAvailable() {
+          throw RemoteFailure.macNotFound(gateway.displayName)
+        }
         return try await GatewayDiscovery.resolve(
-          gateway, timeout: gateway.relay == nil ? .seconds(8) : .milliseconds(1500))
+          gateway, timeout: gateway.relay == nil ? .seconds(8) : GatewayDiscovery.relayBackedTimeout)
       },
       connect: { try await sessions.connect($0, endpoints: $1, credential: $2) },
       connectRelay: { try await sessions.connectRelay($0, credential: $1) },
@@ -330,48 +336,86 @@ private actor LiveRemoteSessions {
   ) async throws -> RemoteSession {
     let hello = HelloRequest(clientVersion: Self.clientVersion, clientBinary: "codans-mobile")
     let budget = Self.handshakeBudget(candidates: candidates.count, route: route, hasRelay: gateway.relay != nil)
-    var control: RemoteRPCClient?
-    var endpoint: NWEndpoint?
-    var lastError: Error = RemoteFailure.macNotFound(gateway.displayName)
-    var refusal: Error?
-    for candidate in candidates {
-      do {
-        control = try await RemoteRPCClient.connect(
+    let started = ContinuousClock.now
+    // A Mac known to multiplex is dialled on the mux straight away; one
+    // seen for the first time (or last seen without a mux) gets a plain
+    // connection whose hello says whether it has one.
+    let muxFirst = !DemoMode.disablesMux && MuxMemory.contains(gateway.deviceID)
+    let gatewayID = gateway.deviceID
+    let opened = try await CandidateRace.first(
+      of: candidates,
+      empty: RemoteFailure.macNotFound(gateway.displayName),
+      attempt: { candidate -> Opened in
+        if muxFirst {
+          do {
+            let connection = try await RemoteMuxConnection.connect(
+              to: candidate, credential: credential, timeout: budget)
+            if let clients = await Self.openChannels(on: connection, hello: hello, timeout: budget) {
+              return .multiplexed(connection, control: clients.control, events: clients.events, candidate)
+            }
+            MuxMemory.forget(gatewayID)
+          } catch RemoteHandshake.HandshakeError.muxNotAccepted {
+            // The Mac went back to a build without a mux.
+            MuxMemory.forget(gatewayID)
+          }
+        }
+        let control = try await RemoteRPCClient.connect(
           to: candidate, credential: credential, hello: hello, timeout: budget)
-        endpoint = candidate
-        break
-      } catch {
-        try Task.checkCancellation()
-        lastError = error
-        // A refusal is an answer from a live gateway; a stale candidate
-        // tried after it only times out, which must not hide it.
-        if case RemoteHandshake.HandshakeError.refused = error { refusal = error }
+        return .plain(control, candidate)
+      },
+      discard: { await $0.close() },
+      // A refusal is an answer from a live gateway; a stale candidate
+      // racing it only times out, which must not hide it.
+      prefers: { error in
+        if case RemoteHandshake.HandshakeError.refused = error { return true }
+        return false
       }
-    }
-    guard let first = control, let endpoint else { throw refusal ?? lastError }
-    // The first connection's hello is the Mac's answer and stays valid for
-    // the session whichever connections carry it afterwards.
-    let serverHello = await first.serverHello
-    var session = first
+    )
+    let session: RemoteRPCClient
     let events: RemoteRPCClient
-    if serverHello?.remoteMux == RemoteMux.version,
-      let multiplexed = await Self.openMultiplexed(
-        endpoint, credential: credential, hello: hello, timeout: budget)
-    {
-      // Everything moves onto the one multiplexed connection; the first
-      // connection only served to learn that the Mac has a mux.
-      await first.close()
-      session = multiplexed.control
-      events = multiplexed.events
-      self.mux = multiplexed.connection
-    } else {
-      do {
-        events = try await RemoteRPCClient.connect(to: endpoint, credential: credential, hello: hello)
-      } catch {
+    let endpoint: NWEndpoint
+    switch opened {
+    case .multiplexed(let connection, let control, let eventsClient, let candidate):
+      session = control
+      events = eventsClient
+      endpoint = candidate
+      self.mux = connection
+    case .plain(let first, let candidate):
+      endpoint = candidate
+      if await first.serverHello?.remoteMux == RemoteMux.version {
+        MuxMemory.remember(gatewayID)
+      } else {
+        MuxMemory.forget(gatewayID)
+      }
+      if await first.serverHello?.remoteMux == RemoteMux.version,
+        let multiplexed = await Self.openMultiplexed(
+          endpoint, credential: credential, hello: hello, timeout: budget)
+      {
+        // Everything moves onto the one multiplexed connection; the first
+        // connection only served to learn that the Mac has a mux.
         await first.close()
-        throw error
+        session = multiplexed.control
+        events = multiplexed.events
+        self.mux = multiplexed.connection
+      } else {
+        session = first
+        do {
+          events = try await RemoteRPCClient.connect(to: endpoint, credential: credential, hello: hello)
+        } catch {
+          await first.close()
+          throw error
+        }
       }
     }
+    // The hello is the Mac's answer and stays valid for the session
+    // whichever connections carry it afterwards.
+    let serverHello = await session.serverHello
+    let elapsed = (ContinuousClock.now - started).components
+    let millis = Int(elapsed.seconds) * 1000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
+    let muxUse = self.mux == nil ? "none" : (muxFirst ? "direct" : "after hello")
+    Self.logger.info(
+      "session opened in \(millis) ms (\(candidates.count) candidates, mux \(muxUse, privacy: .public))"
+    )
     self.control = session
     self.events = events
     self.streamTarget = (endpoint, credential)
@@ -400,15 +444,39 @@ private actor LiveRemoteSessions {
     guard !DemoMode.disablesMux,
       let connection = try? await RemoteMuxConnection.connect(to: endpoint, credential: credential, timeout: timeout)
     else { return nil }
+    guard let clients = await openChannels(on: connection, hello: hello, timeout: timeout) else { return nil }
+    return (connection, clients.control, clients.events)
+  }
+
+  /// Opens the control and events channels side by side. Closes the
+  /// connection and answers nil when either fails.
+  private static func openChannels(
+    on connection: RemoteMuxConnection, hello: HelloRequest, timeout: Duration
+  ) async -> (control: RemoteRPCClient, events: RemoteRPCClient)? {
+    async let control = connection.openClient(hello: hello, timeout: timeout)
+    async let events = connection.openClient(hello: hello, timeout: timeout)
     do {
-      let control = try await connection.openClient(hello: hello, timeout: timeout)
-      let events = try await connection.openClient(hello: hello, timeout: timeout)
-      return (connection, control, events)
+      return (try await control, try await events)
     } catch {
       await connection.close()
       return nil
     }
   }
+
+  /// What one candidate's attempt produced.
+  private enum Opened: Sendable {
+    case multiplexed(RemoteMuxConnection, control: RemoteRPCClient, events: RemoteRPCClient, NWEndpoint)
+    case plain(RemoteRPCClient, NWEndpoint)
+
+    func close() async {
+      switch self {
+      case .multiplexed(let connection, _, _, _): await connection.close()
+      case .plain(let client, _): await client.close()
+      }
+    }
+  }
+
+  private static let logger = Logger(subsystem: "com.gumpw.codans.mobile", category: "remote-session")
 
   /// How long one candidate's handshake may take.
   ///
