@@ -171,6 +171,64 @@ struct RemoteGatewayServerTests {
     try await expectLiveStreamEnds { gateway, _, _ in gateway.setEnabled(false) }
   }
 
+  /// One multiplexed connection carries a unary client and a live event
+  /// stream side by side, and revoking the device ends both (D73).
+  @Test(.timeLimit(.minutes(1)))
+  func multiplexedSessionCarriesControlAndEventsOnOneConnection() async throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let hub = EventHub(
+      sources: EventHub.Sources(
+        hierarchy: { IPC.HierarchySummary(projects: [], selectedProjectID: nil) },
+        agents: { [] }
+      ))
+    let router = MethodRouter(
+      systemHandlers: SystemHandlers(versions: .init(server: "1", appBundle: "1")), eventHub: hub)
+    let gateway = RemoteGatewayServer(
+      router: router, devices: store, environment: [:], hostName: "Test", scope: .loopback)
+    defer { gateway.setEnabled(false) }
+
+    gateway.setEnabled(true)
+    let payload = try gateway.pairNewDevice()
+    let port = try await Self.waitUntilListening(gateway)
+    let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
+    let hello = HelloRequest(clientVersion: "1", clientBinary: "test")
+
+    // A plain connection learns that the gateway multiplexes.
+    let plain = try await RemoteRPCClient.connect(to: endpoint, credential: payload.credential, hello: hello)
+    #expect(await plain.serverHello?.remoteMux == RemoteMux.version)
+    await plain.close()
+
+    let mux = try await RemoteMuxConnection.connect(to: endpoint, credential: payload.credential)
+    let control = try await mux.openClient(hello: hello)
+    let events = try await mux.openClient(hello: hello)
+    #expect(await events.serverHello?.remotePermission == .readOnly)
+    let frames = try await events.subscribe(
+      .eventsSubscribe, params: IPC.EventsSubscribeRequest(), as: IPC.EventFrame.self)
+    var iterator = frames.makeAsyncIterator()
+    let first = try await iterator.next()
+    guard case .snapshot = first?.payload else {
+      Issue.record("expected a snapshot first, got \(String(describing: first))")
+      return
+    }
+    // Unary calls are answered while the stream is open on the same
+    // connection, and the tier applies per channel.
+    _ = try await control.callRaw(.systemPing, params: [String: String]())
+    #expect(await Self.errorCode(control, .terminalSendInput) == "forbidden")
+    #expect(gateway.connectedDeviceIDs == [payload.deviceID])
+
+    store.revoke(payload.deviceID)
+    do {
+      while try await iterator.next() != nil {}
+    } catch {}
+    for _ in 0..<250 where await mux.isOpen {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await !mux.isOpen)
+    #expect(gateway.connectedDeviceIDs.isEmpty)
+  }
+
   /// Subscribes over a real TLS connection, reads the snapshot, applies
   /// `end`, and requires the stream to finish rather than hang.
   private func expectLiveStreamEnds(

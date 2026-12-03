@@ -59,6 +59,9 @@ final class LoopbackGateway: Sendable {
           let accepted = try await RemoteHandshake.accept(connection, timeout: handshakeTimeout) {
             keys[$0]
           }
+          if accepted.offersMux {
+            try await accepted.transport.writeFrame(JSONEncoder().encode(RemoteMux.Accept()))
+          }
           sink.yield(.accepted(identity: accepted.identity, transport: accepted.transport))
         } catch {
           sink.yield(.rejected(error))

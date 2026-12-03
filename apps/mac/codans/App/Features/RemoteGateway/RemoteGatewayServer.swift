@@ -72,6 +72,7 @@ final class RemoteGatewayServer {
   @ObservationIgnored private var listener: NWListener?
   @ObservationIgnored private var listenerCredentials: Set<RemoteTLS.PSKCredential> = []
   @ObservationIgnored private var connections: [UUID: LiveConnection] = [:]
+  @ObservationIgnored private var muxSessions: [UUID: LiveMuxSession] = [:]
   @ObservationIgnored private var pendingHandshakes = 0
   @ObservationIgnored private var expiryTask: Task<Void, Never>?
   @ObservationIgnored private let revokedGracePeriod: Duration
@@ -86,7 +87,17 @@ final class RemoteGatewayServer {
   private struct LiveConnection {
     let deviceID: UUID
     let task: Task<Void, Never>
-    let transport: NWFrameTransport
+    /// Closes what the connection reads and writes: its transport, or its
+    /// channel of a multiplexed session.
+    let close: @Sendable () -> Void
+  }
+
+  /// One multiplexed connection (D73): a device's whole session, whose
+  /// channels are served as `LiveConnection`s.
+  private struct LiveMuxSession {
+    let deviceID: UUID
+    let session: RemoteMuxSession
+    let task: Task<Void, Never>
   }
 
   init(
@@ -139,7 +150,7 @@ final class RemoteGatewayServer {
     devices.pruneExpiredPending()
     reconcileListener()
     if !enabled || isForcedOff {
-      for id in Array(connections.keys) { closeConnection(id) }
+      closeAllConnections()
     }
     reconcileRelay()
     reconcileSleepBlocker()
@@ -175,7 +186,7 @@ final class RemoteGatewayServer {
     // reconnect everyone, as for a permission change, so a phone connected
     // now leaves the house knowing the way back.
     if relayCoordinates != hadRelay {
-      for id in Array(connections.keys) { closeConnection(id) }
+      closeAllConnections()
     }
   }
 
@@ -353,7 +364,7 @@ final class RemoteGatewayServer {
     }
     pendingHandshakes += 1
     Task { [weak self] in
-      let outcome: Result<(identity: String, transport: NWFrameTransport), Error>
+      let outcome: Result<RemoteHandshake.Accepted, Error>
       do {
         outcome = .success(try await RemoteHandshake.accept(connection) { keys[$0] })
       } catch {
@@ -363,9 +374,9 @@ final class RemoteGatewayServer {
     }
   }
 
-  private func handshakeFinished(_ outcome: Result<(identity: String, transport: NWFrameTransport), Error>) {
+  private func handshakeFinished(_ outcome: Result<RemoteHandshake.Accepted, Error>) {
     pendingHandshakes -= 1
-    let accepted: (identity: String, transport: NWFrameTransport)
+    let accepted: RemoteHandshake.Accepted
     switch outcome {
     case .success(let value):
       accepted = value
@@ -386,10 +397,78 @@ final class RemoteGatewayServer {
       return
     }
     devices.recordConnection(deviceID)
-    serve(accepted.transport, deviceID: deviceID)
+    let transport = accepted.transport
+    if accepted.offersMux {
+      serveMux(transport, deviceID: deviceID)
+    } else {
+      serve(
+        reader: transport.makeReader(), write: { try await transport.write($0) }, close: { transport.close() },
+        deviceID: deviceID)
+    }
   }
 
-  private func serve(_ transport: NWFrameTransport, deviceID: UUID) {
+  /// Serves a connection whose client offered the mux: answers with the
+  /// accept frame, then serves every channel the client opens exactly like
+  /// a connection of its own.
+  private func serveMux(_ transport: NWFrameTransport, deviceID: UUID) {
+    let sessionID = UUID()
+    let session = RemoteMuxSession(
+      role: .server,
+      reader: transport.makeReader(),
+      write: { try await transport.write($0) },
+      close: { transport.close() }
+    )
+    let task = Task { [weak self] in
+      do {
+        try await transport.writeFrame(JSONEncoder().encode(RemoteMux.Accept()))
+      } catch {
+        transport.close()
+        self?.muxSessionEnded(sessionID)
+        return
+      }
+      let runner = Task { await session.run() }
+      for await channel in session.incoming {
+        self?.serve(
+          reader: channel.makeReader(), write: { try await channel.write($0) }, close: { channel.close() },
+          deviceID: deviceID)
+      }
+      await runner.value
+      self?.muxSessionEnded(sessionID)
+    }
+    muxSessions[sessionID] = LiveMuxSession(deviceID: deviceID, session: session, task: task)
+    connectedDeviceIDs.insert(deviceID)
+    logger.info("device \(deviceID.uuidString, privacy: .public) connected (multiplexed)")
+  }
+
+  private func muxSessionEnded(_ sessionID: UUID) {
+    guard let ended = muxSessions.removeValue(forKey: sessionID) else { return }
+    refreshConnectedDevices()
+    logger.info("device \(ended.deviceID.uuidString, privacy: .public) disconnected (multiplexed)")
+  }
+
+  private func closeMuxSession(_ sessionID: UUID) {
+    guard let live = muxSessions.removeValue(forKey: sessionID) else { return }
+    let session = live.session
+    // After the channels' serve tasks, cancelled by the caller, had a
+    // moment to write their final frames.
+    Task.detached {
+      try? await Task.sleep(for: .seconds(1))
+      await session.close()
+    }
+    refreshConnectedDevices()
+  }
+
+  private func closeAllConnections() {
+    for id in Array(connections.keys) { closeConnection(id) }
+    for id in Array(muxSessions.keys) { closeMuxSession(id) }
+  }
+
+  private func serve(
+    reader: AsyncStream<Data>,
+    write: @escaping @Sendable (Data) async throws -> Void,
+    close: @escaping @Sendable () -> Void,
+    deviceID: UUID
+  ) {
     let connectionID = UUID()
     // A streaming response never reads again, so a phone that vanished is
     // only noticed when a write fails; cancelling the serve task then ends
@@ -398,16 +477,16 @@ final class RemoteGatewayServer {
     let connection = SocketConnection(
       id: connectionID,
       router: router,
-      reader: transport.makeReader(),
+      reader: reader,
       write: { data in
         do {
-          try await transport.write(data)
+          try await write(data)
         } catch {
-          transport.close()
+          close()
           serveTaskBox.withLock { $0 }?.cancel()
         }
       },
-      close: { transport.close() },
+      close: close,
       context: { [weak devices] in
         devices?.permission(for: deviceID).map { .remote(deviceID: deviceID, permission: $0) }
       }
@@ -417,13 +496,16 @@ final class RemoteGatewayServer {
       await self?.connectionEnded(connectionID)
     }
     serveTaskBox.withLock { $0 = task }
-    connections[connectionID] = LiveConnection(deviceID: deviceID, task: task, transport: transport)
+    connections[connectionID] = LiveConnection(deviceID: deviceID, task: task, close: close)
     connectedDeviceIDs.insert(deviceID)
     logger.info("device \(deviceID.uuidString, privacy: .public) connected")
   }
 
   private func connectionEnded(_ connectionID: UUID) {
     guard let ended = connections.removeValue(forKey: connectionID) else { return }
+    // A channel of a multiplexed session outlives its serve task unless it
+    // is closed here; for a transport this is a no-op by now.
+    ended.close()
     refreshConnectedDevices()
     logger.info("device \(ended.deviceID.uuidString, privacy: .public) disconnected")
   }
@@ -447,6 +529,9 @@ final class RemoteGatewayServer {
     for (id, live) in connections where live.deviceID == deviceID {
       closeConnection(id)
     }
+    for (id, live) in muxSessions where live.deviceID == deviceID {
+      closeMuxSession(id)
+    }
   }
 
   /// Cancels the serve task, which ends any event stream with its final
@@ -455,16 +540,16 @@ final class RemoteGatewayServer {
   private func closeConnection(_ connectionID: UUID) {
     guard let live = connections.removeValue(forKey: connectionID) else { return }
     live.task.cancel()
-    let transport = live.transport
+    let close = live.close
     Task.detached {
       try? await Task.sleep(for: .seconds(1))
-      transport.close()
+      close()
     }
     refreshConnectedDevices()
   }
 
   private func refreshConnectedDevices() {
-    connectedDeviceIDs = Set(connections.values.map(\.deviceID))
+    connectedDeviceIDs = Set(connections.values.map(\.deviceID)).union(muxSessions.values.map(\.deviceID))
   }
 
   /// Arms one timer for the earliest pending pairing's deadline. Runs on
