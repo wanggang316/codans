@@ -197,14 +197,14 @@ enum DemoMode {
         },
         // The demo gateway has no relay.
         connectRelay: { gateway, _ in throw RemoteFailure.macNotFound(gateway.displayName) },
-        disconnect: {},
-        isReachable: { true },
+        disconnect: {}, isReachable: { true },
         isReachableOnLAN: { _, _ in false },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
         sendInput: { _, _ in }, sendKey: { _, _ in },
         listProfiles: { DemoFixtures.profiles },
         createWorktree: { _, _ in DemoFixtures.worktreeID },
         worktreeOptions: { _ in DemoFixtures.worktreeOptions }, listSkills: { _ in DemoFixtures.skills },
+        listFiles: { _, _, path in DemoFixtures.files(at: path) },
         launchAgent: { _, _, _, _ in nil },
         attachStream: { paneID, _, _ in
           AsyncThrowingStream { continuation in
@@ -376,6 +376,17 @@ nonisolated enum DemoFixtures {
     return IPC.WorktreeSummary(
       id: id, name: name, branch: isMain ? "main" : branch, isPinned: false, selectedTabID: tabs.first?.id,
       tabs: tabs, isMain: isMain, changes: changes, pullRequest: pullRequest)
+  }
+
+  static func files(at path: String) -> IPC.FileListResponse {
+    let names: [(String, Bool)]
+    switch path {
+    case "": names = [("apps", true), ("docs", true), ("AGENTS.md", false), ("Makefile", false), ("README.md", false)]
+    case "docs": names = [("design-docs", true), ("architecture.md", false), ("product-spec.md", false)]
+    default: names = [("notes.md", false)]
+    }
+    return IPC.FileListResponse(
+      path: path, entries: names.map { IPC.FileEntry(name: $0.0, isDirectory: $0.1) }, isTruncated: false)
   }
 
   static let skills = IPC.AgentSkillsResponse(

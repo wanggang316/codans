@@ -39,6 +39,9 @@ struct ComposerSheet: View {
     .task(id: OptionsKey(projectID: store.target?.projectID, isLive: store.isConnectionLive)) {
       store.send(.loadOptions)
     }
+    .sheet(isPresented: Binding(get: { store.files != nil }, set: { if !$0 { store.send(.filesClosed) } })) {
+      fileBrowser
+    }
     // The skills of the agent where it would start.
     .task(id: SkillsKey(query: store.state.wantedSkills, isLive: store.isConnectionLive)) {
       store.send(.loadSkills)
@@ -331,6 +334,20 @@ struct ComposerSheet: View {
           .accessibilityLabel("Skills")
           .accessibilityIdentifier("composer-skills")
         }
+        if canAttach {
+          Button {
+            store.send(.filesOpened(path: ""))
+          } label: {
+            Image(systemName: "paperclip")
+              .font(.system(size: 15, weight: .regular))
+              .foregroundStyle(Color.ink)
+              .frame(width: 36, height: 36)
+              .contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Attach File")
+          .accessibilityIdentifier("composer-attach")
+        }
         Spacer(minLength: Theme.Space.xs)
         PrimaryCircleButton(isEnabled: store.canSend, isBusy: store.isSending, size: 40, action: send)
           .accessibilityLabel("Start Agent")
@@ -391,6 +408,25 @@ struct ComposerSheet: View {
   }
 
   private static let skillRowHeight: CGFloat = 46
+
+  /// A path goes into a prompt, and the Mac lists files only of a project
+  /// on its own disk.
+  private var canAttach: Bool {
+    guard let project, store.isConnectionLive else { return false }
+    return !project.isRemote && store.profile?.supportsPrompt == true
+  }
+
+  @ViewBuilder
+  private var fileBrowser: some View {
+    if let files = store.files {
+      FileBrowserSheet(
+        rootName: worktree?.name ?? project?.name ?? "Files", browser: files,
+        onOpen: { store.send(.filesOpened(path: $0)) }, onPick: { store.send(.fileAttached($0)) },
+        onClose: { store.send(.filesClosed) }
+      )
+      .presentationDetents([.medium, .large])
+    }
+  }
 
   /// The agent, beside Send as in the Mac's dialog.
   private var agentMenu: some View {

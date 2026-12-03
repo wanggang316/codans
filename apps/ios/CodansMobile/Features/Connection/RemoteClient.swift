@@ -104,6 +104,11 @@ nonisolated struct RemoteClient: Sendable {
   /// `agent.listSkills`: the Agent Skills an agent can call where it would
   /// start, for the prompt's completion.
   var listSkills: @Sendable (_ query: SkillQuery) async throws -> IPC.AgentSkillsResponse
+  /// `hierarchy.listFiles`: one directory of a project's working tree. A
+  /// nil worktree is the project's main checkout; `path` is relative to
+  /// the tree's root.
+  var listFiles:
+    @Sendable (_ projectID: String, _ worktreeID: String?, _ path: String) async throws -> IPC.FileListResponse
   /// `agent.launch` in the background with `prompt` as the agent's first
   /// message; returns the new pane's ID when the Mac created one.
   var launchAgent:
@@ -183,6 +188,11 @@ nonisolated extension RemoteClient: DependencyKey {
       createWorktree: { try await sessions.createWorktree(projectID: $0, spec: $1) },
       worktreeOptions: { projectID in try await retryingOnce { try await sessions.worktreeOptions(projectID: projectID) } },
       listSkills: { query in try await retryingOnce { try await sessions.listSkills(query) } },
+      listFiles: { projectID, worktreeID, path in
+        try await retryingOnce {
+          try await sessions.listFiles(projectID: projectID, worktreeID: worktreeID, path: path)
+        }
+      },
       launchAgent: { try await sessions.launchAgent(projectID: $0, worktreeID: $1, profile: $2, prompt: $3) },
       attachStream: { try await sessions.attachStream($0, seat: $1, claim: $2) },
       setSeatSize: { try await sessions.setSeatSize($0, size: $1) },
@@ -212,6 +222,7 @@ nonisolated extension RemoteClient: DependencyKey {
     createWorktree: unimplemented("RemoteClient.createWorktree"),
     worktreeOptions: unimplemented("RemoteClient.worktreeOptions"),
     listSkills: unimplemented("RemoteClient.listSkills"),
+    listFiles: unimplemented("RemoteClient.listFiles"),
     launchAgent: unimplemented("RemoteClient.launchAgent"),
     attachStream: unimplemented("RemoteClient.attachStream"),
     setSeatSize: unimplemented("RemoteClient.setSeatSize"),
@@ -574,6 +585,15 @@ private actor LiveRemoteSessions {
     let request = IPC.DescribeRequest(id: try Self.uuid(projectID))
     return try await withControl { control in
       try await control.call(.hierarchyWorktreeOptions, params: request, as: IPC.WorktreeOptions.self)
+    }
+  }
+
+  func listFiles(projectID: String, worktreeID: String?, path: String) async throws -> IPC.FileListResponse {
+    let request = IPC.FileListRequest(
+      projectID: ProjectID(raw: try Self.uuid(projectID)),
+      worktreeID: try worktreeID.map { WorktreeID(raw: try Self.uuid($0)) }, path: path)
+    return try await withControl { control in
+      try await control.call(.hierarchyListFiles, params: request, as: IPC.FileListResponse.self)
     }
   }
 

@@ -39,6 +39,8 @@ struct ComposerFeature {
     /// method: the prompt then has no completion.
     var skills: IPC.AgentSkillsResponse?
     var skillsQuery: SkillQuery?
+    /// The file browser over the Mac's project. Nil while it is closed.
+    var files: FileBrowser?
     var isSending = false
     var errorMessage: String?
     /// Where the last launch landed, for the scene that sent it to
@@ -158,6 +160,16 @@ struct ComposerFeature {
     }
   }
 
+  /// One directory of the tree the agent starts in, as the browser shows
+  /// it.
+  struct FileBrowser: Equatable {
+    /// Relative to the tree's root; empty is the root.
+    var path = ""
+    /// Nil while the Mac is asked.
+    var listing: IPC.FileListResponse?
+    var failure: String?
+  }
+
   enum Target: Equatable, Hashable {
     case worktree(projectID: String, worktreeID: String)
     case newWorktree(projectID: String)
@@ -208,6 +220,14 @@ struct ComposerFeature {
     /// The Skills button: starts a call, which opens the list.
     case skillsTapped
     case skillPicked(IPC.AgentSkillSummary)
+    /// Opens the file browser on a directory of the tree the agent starts
+    /// in; an empty path is its root.
+    case filesOpened(path: String)
+    case filesLoaded(path: String, IPC.FileListResponse?, failure: String?)
+    case filesClosed
+    /// A file or folder picked in the browser, by its path relative to the
+    /// directory the agent starts in.
+    case fileAttached(String)
     case sendTapped
     /// The Mac created the new worktree; the launch into it may still fail.
     case worktreeCreated(projectID: String, worktreeID: String)
@@ -330,6 +350,37 @@ struct ComposerFeature {
         state.prompt = ComposerSkills.completing(state.prompt, typed: typed, with: skill)
         return .none
 
+      case .filesOpened(let path):
+        guard let target = state.target else { return .none }
+        // The old directory's rows must not stay under the new title.
+        state.files = FileBrowser(path: path)
+        // A worktree the Mac creates first has no files yet: the main
+        // checkout stands in. The paths are relative, so they hold in the
+        // new worktree for every tracked file.
+        let worktreeID: String? = if case .worktree(_, let id) = target { id } else { nil }
+        let list = remoteClient.listFiles
+        return .run { send in
+          await send(.filesLoaded(path: path, try await list(target.projectID, worktreeID, path), failure: nil))
+        } catch: { error, send in
+          await send(.filesLoaded(path: path, nil, failure: RemoteFailure(error).message))
+        }
+        .cancellable(id: CancelID.files, cancelInFlight: true)
+
+      case .filesLoaded(let path, let listing, let failure):
+        guard state.files?.path == path else { return .none }
+        state.files?.listing = listing
+        state.files?.failure = failure
+        return .none
+
+      case .filesClosed:
+        state.files = nil
+        return .cancel(id: CancelID.files)
+
+      case .fileAttached(let path):
+        state.files = nil
+        state.prompt = ComposerAttachment.inserting(path, into: state.prompt)
+        return .cancel(id: CancelID.files)
+
       case .sendTapped:
         state.lastLaunch = nil
         guard state.canSend, let target = state.target, let profile = state.profile else { return .none }
@@ -410,7 +461,7 @@ struct ComposerFeature {
     }
   }
 
-  private nonisolated enum CancelID { case options, skills }
+  private nonisolated enum CancelID { case options, skills, files }
 
   /// The branch a ref checks out and what it starts from: a local branch
   /// as it is; a remote-tracking ref (`origin/feature`) as its local

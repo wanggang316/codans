@@ -151,3 +151,72 @@ struct ComposerSkillsTests {
     #expect(store.state.skillMatches.isEmpty)
   }
 }
+
+/// Attaching a file of the Mac's project to the prompt by its path.
+@MainActor
+struct ComposerAttachmentTests {
+  @Test
+  func thePathGoesAtTheEndAsOneWord() {
+    #expect(ComposerAttachment.inserting("docs/a.md", into: "") == "docs/a.md ")
+    #expect(ComposerAttachment.inserting("docs/a.md", into: "read") == "read docs/a.md ")
+    #expect(ComposerAttachment.inserting("docs/a.md", into: "read ") == "read docs/a.md ")
+    #expect(ComposerAttachment.inserting("my notes/it's.md", into: "") == "'my notes/it'\\''s.md' ")
+    #expect(ComposerAttachment.quoted("设计/a.md") == "设计/a.md")
+    #expect(ComposerAttachment.quoted("a$b") == "'a$b'")
+  }
+
+  @Test
+  func pathsStepDownAndUp() {
+    #expect(ComposerAttachment.child("docs", of: "") == "docs")
+    #expect(ComposerAttachment.child("a.md", of: "docs/design") == "docs/design/a.md")
+    #expect(ComposerAttachment.parent(of: "docs/design") == "docs")
+    #expect(ComposerAttachment.parent(of: "docs").isEmpty)
+    #expect(ComposerAttachment.parent(of: "").isEmpty)
+  }
+
+  @Test
+  func theBrowserListsADirectoryAndAPickClosesIt() async {
+    let asked = LockIsolated<[[String?]]>([])
+    let docs = IPC.FileListResponse(
+      path: "docs", entries: [IPC.FileEntry(name: "architecture.md", isDirectory: false)], isTruncated: false)
+    var initial = ComposerFeature.State()
+    initial.target = .worktree(projectID: "P", worktreeID: "W")
+    initial.prompt = "review"
+    let store = TestStore(initialState: initial) {
+      ComposerFeature()
+    } withDependencies: {
+      $0.remoteClient.listFiles = { projectID, worktreeID, path in
+        asked.withValue { $0.append([projectID, worktreeID, path]) }
+        return docs
+      }
+    }
+
+    await store.send(.filesOpened(path: "docs")) { $0.files = ComposerFeature.FileBrowser(path: "docs") }
+    await store.receive(\.filesLoaded) { $0.files?.listing = docs }
+    #expect(asked.value == [["P", "W", "docs"]])
+    await store.send(.fileAttached("docs/architecture.md")) {
+      $0.files = nil
+      $0.prompt = "review docs/architecture.md "
+    }
+  }
+
+  @Test
+  func aNewWorktreeBrowsesTheMainCheckoutAndAFailureIsShown() async {
+    let asked = LockIsolated<[String?]>([])
+    var initial = ComposerFeature.State()
+    initial.target = .newWorktree(projectID: "P")
+    let store = TestStore(initialState: initial) {
+      ComposerFeature()
+    } withDependencies: {
+      $0.remoteClient.listFiles = { _, worktreeID, _ in
+        asked.withValue { $0.append(worktreeID) }
+        throw RemoteFailure(.other, "method not found")
+      }
+    }
+
+    await store.send(.filesOpened(path: "")) { $0.files = ComposerFeature.FileBrowser() }
+    await store.receive(\.filesLoaded) { $0.files?.failure = "method not found" }
+    #expect(asked.value == [nil])
+    await store.send(.filesClosed) { $0.files = nil }
+  }
+}
