@@ -276,11 +276,15 @@ private actor LiveRemoteSessions {
   private var control: RemoteRPCClient?
   private var events: RemoteRPCClient?
   /// Where and how the current session connected, so each terminal stream
-  /// can open its own connection to the same gateway.
+  /// can open its own connection to the same gateway. Used when the Mac
+  /// has no mux.
   private var streamTarget: (endpoint: NWEndpoint, credential: RemoteTLS.PSKCredential)?
-  /// One connection per live terminal stream: the Mac serves a
-  /// connection's frames serially, so a busy pane would otherwise hold up
-  /// every other call.
+  /// The session's one connection when the Mac multiplexes (D73): control,
+  /// events and every terminal stream are channels on it.
+  private var mux: RemoteMuxConnection?
+  /// One client per live terminal stream, on a channel or a connection of
+  /// its own: the Mac serves each one's frames serially, so a busy pane
+  /// would otherwise hold up every other call.
   private var streams: [UUID: RemoteRPCClient] = [:]
   /// Bumped by every `disconnect`, so a stream connection that finishes
   /// opening after its session was replaced is closed, not kept.
@@ -344,21 +348,36 @@ private actor LiveRemoteSessions {
         if case RemoteHandshake.HandshakeError.refused = error { refusal = error }
       }
     }
-    guard let control, let endpoint else { throw refusal ?? lastError }
+    guard let first = control, let endpoint else { throw refusal ?? lastError }
+    // The first connection's hello is the Mac's answer and stays valid for
+    // the session whichever connections carry it afterwards.
+    let serverHello = await first.serverHello
+    var session = first
     let events: RemoteRPCClient
-    do {
-      events = try await RemoteRPCClient.connect(to: endpoint, credential: credential, hello: hello)
-    } catch {
-      await control.close()
-      throw error
+    if serverHello?.remoteMux == RemoteMux.version,
+      let multiplexed = await Self.openMultiplexed(
+        endpoint, credential: credential, hello: hello, timeout: budget)
+    {
+      // Everything moves onto the one multiplexed connection; the first
+      // connection only served to learn that the Mac has a mux.
+      await first.close()
+      session = multiplexed.control
+      events = multiplexed.events
+      self.mux = multiplexed.connection
+    } else {
+      do {
+        events = try await RemoteRPCClient.connect(to: endpoint, credential: credential, hello: hello)
+      } catch {
+        await first.close()
+        throw error
+      }
     }
-    self.control = control
+    self.control = session
     self.events = events
     self.streamTarget = (endpoint, credential)
 
     let stream = try await events.subscribe(
       .eventsSubscribe, params: IPC.EventsSubscribeRequest(), as: IPC.EventFrame.self)
-    let serverHello = await control.serverHello
     return RemoteSession(
       info: RemoteSessionInfo(
         serverVersion: serverHello?.serverVersion ?? "",
@@ -369,6 +388,26 @@ private actor LiveRemoteSessions {
       ),
       events: stream
     )
+  }
+
+  /// Opens the session's multiplexed connection with its control and
+  /// events channels. Nil when any step fails: the caller then carries on
+  /// with a connection per client, as with a Mac that has no mux, so the
+  /// mux can never be the reason a session does not open.
+  private static func openMultiplexed(
+    _ endpoint: NWEndpoint, credential: RemoteTLS.PSKCredential, hello: HelloRequest, timeout: Duration
+  ) async -> (connection: RemoteMuxConnection, control: RemoteRPCClient, events: RemoteRPCClient)? {
+    guard !DemoMode.disablesMux,
+      let connection = try? await RemoteMuxConnection.connect(to: endpoint, credential: credential, timeout: timeout)
+    else { return nil }
+    do {
+      let control = try await connection.openClient(hello: hello, timeout: timeout)
+      let events = try await connection.openClient(hello: hello, timeout: timeout)
+      return (connection, control, events)
+    } catch {
+      await connection.close()
+      return nil
+    }
   }
 
   /// How long one candidate's handshake may take.
@@ -419,12 +458,15 @@ private actor LiveRemoteSessions {
     self.events = nil
     self.streamTarget = nil
     self.streams = [:]
+    let mux = self.mux
+    self.mux = nil
     let bridge = relayBridge
     relayBridge = nil
     sessionGeneration += 1
     await control?.close()
     await events?.close()
     for stream in streams { await stream.close() }
+    await mux?.close()
     bridge?.stop()
   }
 
@@ -438,7 +480,14 @@ private actor LiveRemoteSessions {
     let request = IPC.PaneAttachStreamRequest(
       paneID: try Self.paneID(paneID), coalesceMillis: 33, seat: seat, claim: claim)
     let hello = HelloRequest(clientVersion: Self.clientVersion, clientBinary: "codans-mobile")
-    let client = try await RemoteRPCClient.connect(to: target.endpoint, credential: target.credential, hello: hello)
+    let client: RemoteRPCClient
+    if let mux {
+      // A channel on the session's connection: no new handshake, and
+      // through the relay no new session.
+      client = try await mux.openClient(hello: hello)
+    } else {
+      client = try await RemoteRPCClient.connect(to: target.endpoint, credential: target.credential, hello: hello)
+    }
     // The session may have been torn down, or replaced by one to another
     // Mac, while this connection opened.
     guard sessionGeneration == generation else {

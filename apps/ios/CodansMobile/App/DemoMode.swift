@@ -65,6 +65,16 @@ enum DemoMode {
     #endif
   }
 
+  /// `CODANS_DISABLE_MUX=1` keeps a connection per client even when the Mac
+  /// multiplexes, to compare the two and to test the path older Macs take.
+  nonisolated static var disablesMux: Bool {
+    #if DEBUG
+      ProcessInfo.processInfo.environment["CODANS_DISABLE_MUX"] == "1"
+    #else
+      false
+    #endif
+  }
+
   static var initialSheet: String? {
     guard isEnabled else { return nil }
     return ProcessInfo.processInfo.environment["CODANS_DEMO_SHEET"]

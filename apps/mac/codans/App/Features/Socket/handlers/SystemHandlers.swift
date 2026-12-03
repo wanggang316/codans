@@ -86,7 +86,8 @@ public final class SystemHandlers {
       deprecatedMethods: versions.deprecatedMethods,
       remotePermission: remotePermission,
       // Only gateway callers need it; local CLI callers never do.
-      relay: remotePermission == nil ? nil : relayCoordinates()
+      relay: remotePermission == nil ? nil : relayCoordinates(),
+      remoteMux: remotePermission == nil ? nil : HelloResponse.supportedRemoteMux
     )
     do {
       return .unary(try JSONValue.encoded(response))

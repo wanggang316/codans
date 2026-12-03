@@ -30,6 +30,13 @@ public struct HelloResponse: Codable, Equatable, Sendable {
   /// the user allows it; nil otherwise and for local callers. A phone
   /// paired before the relay existed learns it here.
   public let relay: RemoteRelayCoordinates?
+  /// The version of the gateway's connection mux (`RemoteMux`) a gateway
+  /// caller may offer on its next connection; nil for local callers and
+  /// from a Mac that predates it.
+  public let remoteMux: Int?
+
+  /// The mux version this build's gateway accepts.
+  public static let supportedRemoteMux = 1
 
   public init(
     serverVersion: String,
@@ -38,7 +45,8 @@ public struct HelloResponse: Codable, Equatable, Sendable {
     protocolMinor: Int,
     deprecatedMethods: [String] = [],
     remotePermission: IPC.RemotePermission? = nil,
-    relay: RemoteRelayCoordinates? = nil
+    relay: RemoteRelayCoordinates? = nil,
+    remoteMux: Int? = nil
   ) {
     self.serverVersion = serverVersion
     self.appBundleVersion = appBundleVersion
@@ -47,6 +55,7 @@ public struct HelloResponse: Codable, Equatable, Sendable {
     self.deprecatedMethods = deprecatedMethods
     self.remotePermission = remotePermission
     self.relay = relay
+    self.remoteMux = remoteMux
   }
 }
 
