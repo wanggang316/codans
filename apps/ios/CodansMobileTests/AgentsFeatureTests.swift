@@ -1,5 +1,6 @@
 import CodansIPC
 import ComposableArchitecture
+import Foundation
 import Testing
 
 @testable import CodansMobile
@@ -138,5 +139,28 @@ struct AgentsFeatureTests {
     #expect(found?.worktree.name == "main")
     #expect(browser.worktree(id: "nope") == nil)
     #expect(browser.worktree(id: nil) == nil)
+  }
+
+  @Test
+  func rowIsTitledByTheWorktreeWhenTheTitleOnlyRepeatsTheAgent() {
+    let plain = AgentRowText(
+      sessionTitle: nil, tabTitle: "Codex", agentName: "Codex", projectName: "codans", worktreeName: "main")
+    #expect(plain.title == "main")
+    #expect(plain.detail == "Codex · codans")
+    let titled = AgentRowText(
+      sessionTitle: "Fix the relay", tabTitle: "codex", agentName: "Codex", projectName: "codans",
+      worktreeName: "main")
+    #expect(titled.title == "Fix the relay")
+    #expect(titled.detail == "Codex · codans › main")
+  }
+
+  @Test
+  func rowTimeIsOneShortUnit() throws {
+    let start = try #require(AgentRowText.date("2026-12-03T10:00:00Z"))
+    #expect(AgentRowText.date("2026-12-03T10:00:00.250Z") != nil)
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(30)) == "now")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(5 * 60)) == "5m")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(2 * 3600 + 60)) == "2h")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(3 * 86400)) == "3d")
   }
 }

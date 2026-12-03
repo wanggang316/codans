@@ -426,7 +426,8 @@ nonisolated enum DemoFixtures {
     _ paneID: String, agent: String, name: String, state: String, worktree: String
   ) -> IPC.AgentStateEntry {
     IPC.AgentStateEntry(
-      paneID: paneID, handle: nil, agent: agent, agentName: name, state: state, since: "2026-09-26T08:00:00Z",
+      paneID: paneID, handle: nil, agent: agent, agentName: name, state: state,
+      since: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-240)),
       sessionID: nil, title: nil, projectID: projectID, projectName: "codans", worktreeID: worktree,
       worktreeName: worktree == worktreeID ? "feat/ios" : "main", tabID: agentTabID, tabTitle: nil,
       isFocused: false)
