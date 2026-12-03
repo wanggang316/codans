@@ -65,3 +65,8 @@ apps/mac/.build/zmx/
 # Earlier runs leaked FDD validation/run artifacts (features.json, validation-state.json,
 # evidence/repro/snapshot files) into docs/runs/. They belong in .harness-runtime/, not docs/.
 docs/runs/
+
+# Gems of the iOS TestFlight lane (bundle install --path)
+apps/ios/vendor/
+apps/ios/.bundle/
+apps/ios/fastlane/README.md

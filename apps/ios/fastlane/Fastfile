@@ -1,0 +1,143 @@
+# frozen_string_literal: true
+
+# TestFlight upload of the iOS companion app. The ios-testflight GitHub
+# Actions workflow runs the `testflight` lane; docs/references/ios-testflight.md
+# lists the secrets and the build number rule.
+#
+# The lane uses existing signing material only: an Apple Distribution
+# certificate with its private key and an App Store provisioning profile. It
+# does not create or repair certificates, profiles, apps or groups, and it
+# does not submit a build for review.
+
+require "fileutils"
+require "securerandom"
+require "tmpdir"
+require_relative "lib/build_number"
+
+default_platform(:ios)
+
+TEAM_ID = "HC438T2B8P"
+BUNDLE_ID = "com.gumpw.codans.mobile"
+SIGNING_IDENTITY = "Apple Distribution"
+IOS_DIR = File.expand_path("..", __dir__)
+OUTPUT_DIR = File.join(IOS_DIR, ".build/testflight")
+PROCESSING_TIMEOUT_SECONDS = 30 * 60
+
+def require_env!(*names)
+  missing = names.select { |name| ENV[name].to_s.strip.empty? }
+  UI.user_error!("Missing secrets: #{missing.join(', ')}") if missing.any?
+end
+
+def decode_secret(name, path)
+  File.binwrite(path, ENV.fetch(name).unpack1("m"))
+  File.chmod(0o600, path)
+end
+
+# Puts the certificate in a keychain of its own and installs the profile, for
+# the time of the block only. Yields the name of the profile.
+def with_signing
+  dir = Dir.mktmpdir("codans-signing")
+  keychain = File.join(dir, "signing.keychain-db")
+  certificate = File.join(dir, "distribution.p12")
+  profile = File.join(dir, "appstore.mobileprovision")
+  installed_profile = nil
+
+  decode_secret("IOS_DIST_CERT_P12_BASE64", certificate)
+  decode_secret("IOS_APPSTORE_PROFILE_BASE64", profile)
+
+  keychain_password = SecureRandom.hex(24)
+  create_keychain(path: keychain, password: keychain_password, default_keychain: false, unlock: true,
+                  timeout: 3600, lock_when_sleeps: false, add_to_search_list: true)
+  import_certificate(certificate_path: certificate, certificate_password: ENV.fetch("IOS_DIST_CERT_PASSWORD"),
+                     keychain_path: keychain, keychain_password: keychain_password, log_output: false)
+  installed_profile = install_provisioning_profile(path: profile)
+
+  yield FastlaneCore::ProvisioningProfile.parse(profile).fetch("Name")
+ensure
+  delete_keychain(keychain_path: keychain) if keychain && File.exist?(keychain)
+  FileUtils.rm_f(installed_profile) if installed_profile
+  FileUtils.rm_rf(dir) if dir
+end
+
+platform :ios do
+  desc "Archive the Release build, sign it for the App Store, and upload it to TestFlight (upload:false stops after the export)"
+  lane :testflight do |options|
+    upload = options.fetch(:upload, true).to_s != "false"
+    require_env!("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8_BASE64",
+                 "IOS_DIST_CERT_P12_BASE64", "IOS_DIST_CERT_PASSWORD", "IOS_APPSTORE_PROFILE_BASE64")
+
+    api_key = app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_content: ENV.fetch("ASC_KEY_P8_BASE64"),
+      is_key_content_base64: true,
+      in_house: false
+    )
+    latest = latest_testflight_build_number(api_key: api_key, app_identifier: BUNDLE_ID, initial_build_number: 0)
+    build_number = BuildNumber.next(latest: latest)
+    UI.important("Build number #{build_number} (latest on App Store Connect: #{latest})")
+
+    ipa = File.join(OUTPUT_DIR, "Codans.ipa")
+    with_signing do |profile_name|
+      # Only the app target takes the profile. A profile given on the command
+      # line reaches the Swift packages too, and Xcode refuses it there. The
+      # edit is in the generated project, which `make ios-generate` rewrites.
+      update_code_signing_settings(
+        path: File.join(IOS_DIR, "CodansMobile.xcodeproj"),
+        use_automatic_signing: false,
+        team_id: TEAM_ID,
+        targets: ["CodansMobile"],
+        build_configurations: ["Release"],
+        code_sign_identity: SIGNING_IDENTITY,
+        profile_name: profile_name,
+        bundle_identifier: BUNDLE_ID
+      )
+      build_app(
+        workspace: File.join(IOS_DIR, "CodansMobile.xcworkspace"),
+        scheme: "CodansMobile",
+        configuration: "Release",
+        destination: "generic/platform=iOS",
+        archive_path: File.join(OUTPUT_DIR, "Codans.xcarchive"),
+        output_directory: OUTPUT_DIR,
+        output_name: File.basename(ipa),
+        export_method: "app-store",
+        skip_profile_detection: true,
+        export_options: {
+          signingStyle: "manual",
+          teamID: TEAM_ID,
+          signingCertificate: SIGNING_IDENTITY,
+          provisioningProfiles: { BUNDLE_ID => profile_name },
+          manageAppVersionAndBuildNumber: false
+        },
+        # The shared frameworks are signed too, and a runner has no development
+        # certificate for automatic signing to use, so every target signs with
+        # the distribution identity. SwiftTerm's build-tool plugin needs the
+        # validation skip (see the Makefile).
+        xcargs: [
+          "-skipPackagePluginValidation",
+          "CODE_SIGN_STYLE=Manual",
+          "CODE_SIGN_IDENTITY='#{SIGNING_IDENTITY}'",
+          "DEVELOPMENT_TEAM=#{TEAM_ID}",
+          "CURRENT_PROJECT_VERSION=#{build_number}"
+        ].join(" ")
+      )
+    end
+
+    if upload
+      # The internal group has access to all builds, so a processed build
+      # reaches the testers without a further step.
+      upload_to_testflight(
+        api_key: api_key,
+        ipa: ipa,
+        app_identifier: BUNDLE_ID,
+        app_platform: "ios",
+        skip_submission: true,
+        distribute_external: false,
+        notify_external_testers: false,
+        wait_processing_timeout_duration: PROCESSING_TIMEOUT_SECONDS
+      )
+    else
+      UI.important("upload:false: #{ipa} is signed and was not uploaded")
+    end
+  end
+end
