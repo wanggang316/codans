@@ -7,7 +7,7 @@ import Foundation
 
 @main
 struct CodansCLI: AsyncParsableCommand {
-  static let version = "0.12.1"
+  static let version = "0.13.0"
 
   /// The CLI answers to its build channel's name — `codans-dev` in Debug —
   /// so help text, error hints, and the completion scripts generated from
