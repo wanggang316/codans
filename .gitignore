@@ -70,3 +70,4 @@ docs/runs/
 apps/ios/vendor/
 apps/ios/.bundle/
 apps/ios/fastlane/README.md
+apps/ios/fastlane/report.xml

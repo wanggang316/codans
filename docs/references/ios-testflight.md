@@ -7,6 +7,8 @@ External records for the iOS companion app. This page holds identifiers only; ke
 | Team ID | `HC438T2B8P` |
 | Bundle ID | `com.gumpw.codans.mobile` (resource `M8J46YT6L5`) |
 | App Store Connect app | `Codans`, Apple ID `6841235878`, SKU `codans-mobile`, primary language `en-US` |
+| App Store profile for CI | `codans-mobile AppStore` (`6U6D2AW7Z2`), manual, with Apple Distribution certificate `SRH6U6PUU9`; both expire 2027-11-19 |
+| GitHub environment | `testflight`, deployment branch `main` only |
 | Internal TestFlight group | `Internal` (`850acb89-f7e0-4e6c-8c31-99edfa1cdc21`), access to all builds |
 
 ## Build number
