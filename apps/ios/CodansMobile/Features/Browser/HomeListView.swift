@@ -1,0 +1,576 @@
+import CodansIPC
+import ComposableArchitecture
+import SwiftUI
+import UIKit
+
+enum HomeMetrics {
+  /// The glyph column every row starts with; names line up after it.
+  static let glyphWidth: CGFloat = 22
+  static let rowLeading: CGFloat = 20
+  /// Room for the title between the iPad sidebar's toolbar buttons.
+  static let titleMaxWidth: CGFloat = 200
+}
+
+/// The Mac's sidebar on the phone: a search field and the Mac's category
+/// filters over projects that fold, each with its worktrees in the Mac's
+/// order and what the Mac's rows say about them (main checkout, pin, Pull
+/// Request, uncommitted lines, unread, agents). Skeleton rows until the
+/// first data arrives, the reconnecting strip on top while not live.
+struct HomeList: View {
+  let store: StoreOf<AppFeature>
+  @Binding var selectedWorktreeID: String?
+  /// Whether the list sits beside its detail. Decided by the split view's
+  /// size class: the sidebar column itself always reports compact.
+  let showsSelection: Bool
+  let actions: HomeActions
+  let newAgent: (ComposerFeature.Target) -> Void
+  let newTerminal: (_ projectID: String, _ worktreeID: String) -> Void
+
+  @State private var query = ""
+  @State private var filter = HomeFilter.all
+  @AppStorage("home.collapsedProjects") private var collapsed = CollapsedProjects()
+
+  private var health: ConnectionHealth { store.connection.health }
+  private var canCompose: Bool { store.connection.terminalPermission == .interactive }
+  private var canOpenTerminal: Bool { canCompose && store.connection.supportsLiveTerminal && health.isLive }
+  private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+  var body: some View {
+    let projects = store.browser.projects
+    let sections = HomeOutline.sections(projects: projects, filter: filter, query: query)
+    List(selection: $selectedWorktreeID) {
+      // A row, not a top inset: an inset sits under the bar's scroll-edge
+      // effect and is hard to read there. Beside a detail column the strip
+      // sits over the detail instead, so it shows once.
+      if !showsSelection, health.isPaired, !health.isLive, store.browser.hierarchy != nil {
+        ConnectionBanner(
+          health: health,
+          retry: { store.send(.connection(.connectTapped)) },
+          pairAgain: actions.openPairing
+        )
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+        .homeRow()
+      }
+      if store.browser.hierarchy == nil {
+        skeleton
+      } else if !projects.isEmpty {
+        HomeSearchField(query: $query)
+          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+          .homeRow()
+        let offered = HomeOutline.offeredFilters(projects: projects, selected: filter)
+        if offered.count > 1 {
+          HomeFilterBar(filters: offered, selection: $filter)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .homeRow()
+        }
+        ForEach(sections) { section in
+          sectionRows(section)
+        }
+      }
+    }
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .scrollDismissesKeyboard(.immediately)
+    // The last row rests clear of the fade above the agents pill.
+    .contentMargins(.bottom, Theme.Space.lg, for: .scrollContent)
+    .background(Color.surface)
+    .overlay {
+      if let hierarchy = store.browser.hierarchy {
+        if hierarchy.projects.isEmpty {
+          StateView(
+            symbol: "folder",
+            title: "No projects yet",
+            message: "Projects you add in Codans on your Mac show up here.")
+        } else if sections.isEmpty {
+          StateView(
+            symbol: "magnifyingglass",
+            title: "No matches",
+            message: isSearching ? "Nothing on your Mac matches “\(query)”." : "Nothing matches this filter right now."
+          )
+        }
+      }
+    }
+    .themeAnimation(health.isLive)
+    .themeAnimation(store.browser.hierarchy == nil)
+    .themeAnimation(collapsed)
+    .themeAnimation(filter)
+  }
+
+  // MARK: - Rows
+
+  @ViewBuilder
+  private func sectionRows(_ section: HomeSection) -> some View {
+    let project = section.project
+    // A search or a live filter lists matches: folding them away would hide
+    // what was asked for.
+    let isExpanded = isSearching || filter.matchesWorktrees || !collapsed.contains(project.id)
+    Section {
+      if let row = section.rowWorktree {
+        // A folder: the project's row is its terminal.
+        ProjectHeaderRow(
+          project: project, disclosure: nil, summary: rowAccessories(row), canCompose: canCompose,
+          newAgent: { newAgent(.worktree(projectID: project.id, worktreeID: row.id)) }
+        )
+        .tag(row.id)
+        .opacity(health.isLive ? 1 : 0.5)
+        .contextMenu { worktreeMenu(row, in: project) }
+        .listRowInsets(HomeRowInsets.project)
+        .listRowSeparator(.hidden)
+        .listRowBackground(rowBackground(row.id))
+      } else {
+        ProjectHeaderRow(
+          project: project,
+          disclosure: .init(isExpanded: isExpanded) { collapsed.toggle(project.id) },
+          summary: isExpanded ? .init() : rollup(section),
+          canCompose: canCompose,
+          newAgent: { newAgent(.newWorktree(projectID: project.id)) }
+        )
+        .contextMenu { projectMenu(project, isExpanded: isExpanded) }
+        .listRowInsets(HomeRowInsets.project)
+        .homeRow()
+      }
+      if isExpanded {
+        ForEach(section.worktrees, id: \.id) { worktree in
+          WorktreeRow(
+            worktree: worktree, accessories: rowAccessories(worktree), isStale: !health.isLive
+          )
+          .tag(worktree.id)
+          .contextMenu { worktreeMenu(worktree, in: project) }
+          .listRowInsets(HomeRowInsets.worktree)
+          .listRowSeparator(.hidden)
+          .listRowBackground(rowBackground(worktree.id))
+        }
+      }
+    }
+  }
+
+  private func rowAccessories(_ worktree: IPC.WorktreeSummary) -> HomeRowAccessories {
+    HomeRowAccessories(
+      agents: store.agents.summary(forWorktree: worktree.id).flatMap { $0.kind == .idle ? nil : $0 },
+      hasUnread: worktree.hasUnread == true)
+  }
+
+  /// What a folded project still says: its most urgent agents and whether
+  /// anything in it is unread.
+  private func rollup(_ section: HomeSection) -> HomeRowAccessories {
+    let ids = Set(section.allWorktrees.map(\.id))
+    let agents = AgentSummary(store.agents.entries.values.filter { ids.contains($0.worktreeID) })
+    return HomeRowAccessories(
+      agents: agents.flatMap { $0.kind == .idle ? nil : $0 },
+      hasUnread: section.allWorktrees.contains { $0.hasUnread == true })
+  }
+
+  @ViewBuilder
+  private func worktreeMenu(_ worktree: IPC.WorktreeSummary, in project: IPC.ProjectSummary) -> some View {
+    if canOpenTerminal {
+      Button("New Terminal", systemImage: "terminal") { newTerminal(project.id, worktree.id) }
+    }
+    if canCompose {
+      Button("New Agent…", systemImage: "square.and.pencil") {
+        newAgent(.worktree(projectID: project.id, worktreeID: worktree.id))
+      }
+    }
+    if let branch = worktree.branch {
+      Button("Copy Branch Name", systemImage: "doc.on.doc") { UIPasteboard.general.string = branch }
+    }
+  }
+
+  @ViewBuilder
+  private func projectMenu(_ project: IPC.ProjectSummary, isExpanded: Bool) -> some View {
+    if canCompose {
+      Button("New Agent in New Worktree…", systemImage: "square.and.pencil") {
+        newAgent(.newWorktree(projectID: project.id))
+      }
+    }
+    if !isSearching, !filter.matchesWorktrees {
+      Button(isExpanded ? "Collapse" : "Expand", systemImage: isExpanded ? "chevron.up" : "chevron.down") {
+        collapsed.toggle(project.id)
+      }
+    }
+  }
+
+  /// A soft rounded fill for the sidebar's selection instead of the
+  /// system's solid accent bar; compact width has no persistent selection.
+  @ViewBuilder
+  private func rowBackground(_ id: String) -> some View {
+    if showsSelection, selectedWorktreeID == id {
+      RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        .fill(Color.surfaceMuted)
+        .padding(.horizontal, Theme.Space.xs)
+    } else {
+      Color.clear
+    }
+  }
+
+  @ViewBuilder
+  private var skeleton: some View {
+    Section {
+      HStack(spacing: Theme.Space.sm) {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+          .fill(Color.surfaceMuted)
+          .frame(width: HomeMetrics.glyphWidth, height: 18)
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .fill(Color.surfaceMuted)
+          .frame(width: 96, height: 14)
+      }
+      .listRowInsets(EdgeInsets(top: 18, leading: HomeMetrics.rowLeading, bottom: 8, trailing: 16))
+      .homeRow()
+      ForEach(0..<4, id: \.self) { index in
+        SkeletonRow(variant: [0.1, 0.8, 0.4, 0.65][index])
+          .padding(.leading, HomeMetrics.glyphWidth + Theme.Space.sm)
+          .padding(.vertical, 6)
+          .listRowInsets(HomeRowInsets.worktree)
+          .homeRow()
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(health.title)
+    .accessibilityIdentifier("home-skeleton")
+  }
+}
+
+private enum HomeRowInsets {
+  static let project = EdgeInsets(top: 10, leading: HomeMetrics.rowLeading, bottom: 0, trailing: 8)
+  static let worktree = EdgeInsets(top: 0, leading: HomeMetrics.rowLeading, bottom: 0, trailing: 16)
+}
+
+extension View {
+  /// A list row that is furniture, not a destination.
+  fileprivate func homeRow() -> some View {
+    listRowSeparator(.hidden)
+      .listRowBackground(Color.clear)
+      .selectionDisabled()
+  }
+}
+
+/// What a row reports beside its name.
+struct HomeRowAccessories: Equatable {
+  /// The most urgent agents, when any is busy or waiting.
+  var agents: AgentSummary?
+  var hasUnread = false
+}
+
+// MARK: - Search and filters
+
+private struct HomeSearchField: View {
+  @Binding var query: String
+
+  var body: some View {
+    HStack(spacing: Theme.Space.xs) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(Color.inkSecondary)
+        .accessibilityHidden(true)
+      TextField("Search", text: $query)
+        .font(.system(size: 17))
+        .foregroundStyle(Color.ink)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .submitLabel(.search)
+        .accessibilityIdentifier("home-search")
+      if !query.isEmpty {
+        Button {
+          query = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 16))
+            .foregroundStyle(Color.inkTertiary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear Search")
+      }
+    }
+    .padding(.horizontal, Theme.Space.sm)
+    .frame(height: 40)
+    .background(Color.surfaceElevated, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+  }
+}
+
+/// The Mac sidebar's category filters as a row of capsules.
+private struct HomeFilterBar: View {
+  let filters: [HomeFilter]
+  @Binding var selection: HomeFilter
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      HStack(spacing: Theme.Space.xs) {
+        ForEach(filters, id: \.self) { filter in
+          let isSelected = filter == selection
+          Button {
+            selection = filter
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: filter.symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .accessibilityHidden(true)
+              Text(filter.title)
+                .font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(isSelected ? Color.onInk : Color.ink)
+            .padding(.horizontal, Theme.Space.sm)
+            .frame(height: 32)
+            .background(isSelected ? Color.ink : Color.surfaceElevated, in: .capsule)
+            .contentShape(.capsule)
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(isSelected ? .isSelected : [])
+          .accessibilityIdentifier("home-filter-\(filter.rawValue)")
+        }
+      }
+      .padding(.horizontal, 16)
+    }
+    .scrollIndicators(.hidden)
+  }
+}
+
+// MARK: - Project row
+
+private struct ProjectHeaderRow: View {
+  struct Disclosure {
+    let isExpanded: Bool
+    let toggle: () -> Void
+  }
+
+  let project: IPC.ProjectSummary
+  /// Nil for a project whose row is itself a destination.
+  let disclosure: Disclosure?
+  let summary: HomeRowAccessories
+  let canCompose: Bool
+  let newAgent: () -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      if let disclosure {
+        Button(action: disclosure.toggle) { label }
+          .buttonStyle(.plain)
+          .accessibilityValue(disclosure.isExpanded ? "Expanded" : "Collapsed")
+          .accessibilityHint(disclosure.isExpanded ? "Collapses the project" : "Expands the project")
+          .accessibilityIdentifier("project-header")
+      } else {
+        label
+          .accessibilityElement(children: .combine)
+          .accessibilityIdentifier("project-row")
+      }
+      if canCompose {
+        Button(action: newAgent) {
+          Image(systemName: "square.and.pencil")
+            .font(.system(size: 17, weight: .regular))
+            .foregroundStyle(Color.inkSecondary)
+            .frame(width: 40, height: 40)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New Agent in \(project.name)")
+        .accessibilityIdentifier("project-new-agent")
+      }
+    }
+    .frame(minHeight: 40)
+  }
+
+  private var label: some View {
+    HStack(spacing: Theme.Space.sm) {
+      Image(systemName: symbol)
+        .font(.system(size: 17, weight: .regular))
+        .foregroundStyle(Color.ink)
+        .frame(width: HomeMetrics.glyphWidth)
+        .accessibilityHidden(true)
+      Text(project.name)
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(Color.ink)
+        .lineLimit(1)
+      if let disclosure {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 11, weight: .bold))
+          .foregroundStyle(Color.inkTertiary)
+          .rotationEffect(.degrees(disclosure.isExpanded ? 90 : 0))
+          .accessibilityHidden(true)
+      }
+      Spacer(minLength: Theme.Space.xs)
+      if summary.hasUnread {
+        UnreadMark()
+      }
+      if let agents = summary.agents {
+        AgentChip(kind: agents.kind, count: agents.count)
+      }
+    }
+    .frame(maxHeight: .infinity)
+    .contentShape(.rect)
+  }
+
+  private var symbol: String {
+    if project.isWorkspace == true { return "square.stack.3d.up" }
+    return project.isRemote ? "network" : "folder"
+  }
+}
+
+// MARK: - Worktree row
+
+private struct WorktreeRow: View {
+  let worktree: IPC.WorktreeSummary
+  let accessories: HomeRowAccessories
+  let isStale: Bool
+
+  var body: some View {
+    HStack(spacing: Theme.Space.sm) {
+      WorktreeGlyph(worktree: worktree)
+        .frame(width: HomeMetrics.glyphWidth)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 5) {
+          Text(worktree.name)
+            .font(.system(size: 17, weight: .regular))
+            .foregroundStyle(Color.ink)
+            .lineLimit(1)
+          if worktree.isPinned, worktree.isMain != true {
+            Image(systemName: "pin.fill")
+              .font(.system(size: 10))
+              .foregroundStyle(Color.needsInput)
+              .accessibilityLabel("Pinned")
+          }
+        }
+        HStack(spacing: Theme.Space.xs) {
+          Text(detail)
+            .font(.rowDetail)
+            .foregroundStyle(Color.inkSecondary)
+            .lineLimit(1)
+          if let agents = accessories.agents {
+            AgentChip(kind: agents.kind, count: agents.count)
+          }
+        }
+      }
+      Spacer(minLength: Theme.Space.xs)
+      if let changes = worktree.changes {
+        ChangeStats(changes: changes)
+      }
+      if let pullRequest = worktree.pullRequest {
+        PullRequestTag(pullRequest: pullRequest)
+      }
+      if accessories.hasUnread {
+        UnreadMark()
+      }
+    }
+    .padding(.vertical, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .contentShape(.rect)
+    // Old data stays readable but reads as old.
+    .opacity(isStale ? 0.5 : 1)
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("worktree-row")
+  }
+
+  /// The branch when it says something the name does not, and the tabs.
+  private var detail: String {
+    let tabs: String
+    switch worktree.tabs.count {
+    case 0: tabs = "No terminals"
+    case 1: tabs = "1 tab"
+    default: tabs = "\(worktree.tabs.count) tabs"
+    }
+    guard let branch = worktree.branch, branch != worktree.name else { return tabs }
+    return "\(branch) · \(tabs)"
+  }
+}
+
+/// The row's leading mark, as on the Mac: the Pull Request's state when the
+/// branch has one, else a star for the main checkout and a branch for the
+/// others.
+private struct WorktreeGlyph: View {
+  let worktree: IPC.WorktreeSummary
+
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.system(size: 14, weight: .medium))
+      .foregroundStyle(worktree.pullRequest?.tint ?? Color.inkSecondary)
+      .accessibilityLabel(label)
+  }
+
+  private var symbol: String {
+    if worktree.pullRequest != nil { return "arrow.triangle.pull" }
+    return worktree.isMain == true ? "star.fill" : "arrow.triangle.branch"
+  }
+
+  private var label: String {
+    if let pullRequest = worktree.pullRequest { return pullRequest.spokenState }
+    return worktree.isMain == true ? "Main checkout" : "Worktree"
+  }
+}
+
+/// Uncommitted lines as the Mac's `+N −M`.
+private struct ChangeStats: View {
+  let changes: IPC.ChangeSummary
+
+  var body: some View {
+    HStack(spacing: 3) {
+      if changes.additions > 0 {
+        Text("+\(changes.additions)").foregroundStyle(Color.working)
+      }
+      if changes.deletions > 0 {
+        Text("−\(changes.deletions)").foregroundStyle(Color.failure)
+      }
+    }
+    .font(.system(size: 12, weight: .medium).monospacedDigit())
+    .lineLimit(1)
+    .fixedSize()
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("\(changes.additions) additions, \(changes.deletions) deletions")
+  }
+}
+
+private struct PullRequestTag: View {
+  let pullRequest: IPC.PullRequestSummary
+
+  var body: some View {
+    Text("#\(pullRequest.number)")
+      .font(.system(size: 12, weight: .medium).monospacedDigit())
+      .foregroundStyle(pullRequest.tint)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2.5)
+      .background(pullRequest.tint.opacity(0.14), in: .capsule)
+      .fixedSize()
+      .accessibilityLabel("\(pullRequest.spokenState) \(pullRequest.number)")
+  }
+}
+
+private struct UnreadMark: View {
+  var body: some View {
+    Image(systemName: "bell.fill")
+      .font(.system(size: 12))
+      .foregroundStyle(Color.needsInput)
+      .accessibilityLabel("Unread notifications")
+  }
+}
+
+extension IPC.PullRequestSummary {
+  /// GitHub's colours: green open, purple merged, red closed, grey draft.
+  fileprivate var tint: Color {
+    if isDraft, state == "open" { return .offline }
+    switch state {
+    case "merged": return .merged
+    case "closed": return .failure
+    default: return .working
+    }
+  }
+
+  fileprivate var spokenState: String {
+    if isDraft, state == "open" { return "Draft pull request" }
+    switch state {
+    case "merged": return "Merged pull request"
+    case "closed": return "Closed pull request"
+    default: return "Open pull request"
+    }
+  }
+}
+
+/// Behind the agents pill: the page's own colour, fading in just above
+/// the pill. The pill is glass, so rows scrolling under it would otherwise
+/// show through and tangle with its label.
+struct HomeBottomScrim: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      LinearGradient(colors: [Color.surface.opacity(0), Color.surface], startPoint: .top, endPoint: .bottom)
+        .frame(height: Theme.Space.lg)
+      Color.surface
+    }
+    .ignoresSafeArea(edges: .bottom)
+    .allowsHitTesting(false)
+  }
+}

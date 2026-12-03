@@ -245,6 +245,8 @@ public final class MethodRouter {
     case .hierarchyDescribeWorktree: return await h.describeWorktree(request.params)
     case .hierarchyDescribeTab: return await h.describeTab(request.params)
     case .hierarchyDescribePane: return await h.describePane(request.params)
+    case .hierarchyWorktreeOptions: return await h.worktreeOptions(request.params)
+    case .hierarchyListFiles: return await h.listFiles(request.params)
     case .hierarchyResolveAlias: return await h.resolveAlias(request.params, peerPID: peerPID)
     default: return nil
     }
@@ -390,6 +392,10 @@ public final class MethodRouter {
     switch request.method {
     case .agentListProfiles:
       return Self.projectOutcome { h.listProfiles() }
+    case .agentListSkills:
+      return await Self.asyncOutcome {
+        try await h.listSkills(request.params.decoded(as: IPC.AgentSkillsRequest.self))
+      }
     case .agentLaunch:
       return await Self.asyncOutcome {
         try await h.launch(request.params.decoded(as: IPC.AgentLaunchRequest.self))

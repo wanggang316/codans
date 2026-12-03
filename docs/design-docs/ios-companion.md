@@ -180,8 +180,8 @@ A remote call is allowed when the method's tier is `.readOnly`, or when it is `.
 
 | Tier | Methods |
 |---|---|
-| `.readOnly` | `system.hello`, `system.ping`, `system.version`, `system.status`; `hierarchy.list*`, `hierarchy.describe*`, `hierarchy.resolveAlias`, `hierarchy.resolvePaneLabel`, `hierarchy.resolveWorktreeGlob`; `agent.listStates`, `agent.listProfiles`; `pane.read`, `pane.info`, `pane.attachStream`; `terminal.readText`; `workspace.describe`; `project.listScripts`; `events.subscribe` |
-| `.interactive` | `terminal.sendInput`, `terminal.sendKey`, `terminal.sendEvents`; `agent.launch`; `hierarchy.createWorktree` (branch name only: a remote caller passing `path` or `reuseExisting` is refused); `hierarchy.activateWorktree`, `hierarchy.activateTab`, `hierarchy.focusPane`, `hierarchy.createTab`, `hierarchy.openPane`, `hierarchy.splitPane`, `hierarchy.zoomPane`, `hierarchy.unzoomPane`; `hierarchy.renameTab`, `hierarchy.closeTab`, `hierarchy.closePane` |
+| `.readOnly` | `system.hello`, `system.ping`, `system.version`, `system.status`; `hierarchy.list*`, `hierarchy.describe*`, `hierarchy.resolveAlias`, `hierarchy.resolvePaneLabel`, `hierarchy.resolveWorktreeGlob`, `hierarchy.worktreeOptions`, `hierarchy.listFiles` (entry names of one directory inside a project's working tree on this Mac: a path that leaves the tree, also through a link, is refused; no file is opened); `agent.listStates`, `agent.listProfiles`, `agent.listSkills` (skill names, first description lines and call spellings for a profile and target: no paths, no skill bodies); `pane.read`, `pane.info`, `pane.attachStream`; `terminal.readText`; `workspace.describe`; `project.listScripts`; `events.subscribe` |
+| `.interactive` | `terminal.sendInput`, `terminal.sendKey`, `terminal.sendEvents`; `agent.launch`; `hierarchy.createWorktree` (branch name, base ref and the fetch / copy switches: a remote caller passing `path` or `reuseExisting` is refused); `hierarchy.activateWorktree`, `hierarchy.activateTab`, `hierarchy.focusPane`, `hierarchy.createTab`, `hierarchy.openPane`, `hierarchy.splitPane`, `hierarchy.zoomPane`, `hierarchy.unzoomPane`; `hierarchy.renameTab`, `hierarchy.closeTab`, `hierarchy.closePane` |
 | `.localOnly` — **never remote** (a security position, not a backlog) | `system.quit`; `editor.*`; `hierarchy.removeProject`, `hierarchy.removeWorktree`, `hierarchy.pruneWorktrees`; `project.addScript`, `project.updateScript`, `project.removeScript`; `workspace.remove`; `terminal.broadcastInput`; `terminal.sendRawBytes` |
 | `.localOnly` — not remote yet (may be promoted later with a design change) | everything else: other renames, tags and tag filter, `hierarchy.addProject`, `pane.close`, `hierarchy.resizePane`, `hierarchy.setPaneLabels`, `hierarchy.setProjectEditor`, `terminal.resetPane`, `terminal.retryPane`, `workspace.create` / `add` / `drop`, `handoff.*`, `agent.wait` |
 
@@ -257,6 +257,19 @@ Pane text is deliberately *not* on the event stream: it is large, high-frequency
 | `PaneSummary.cwd` | Working directory, for the pane menu. |
 | `PaneSummary.isLive` | Whether the pane has a live surface on the Mac (input needs one, D36). Driven by an observable surface revision in `GhosttyRuntime` so a change is pushed, not polled. |
 | `HierarchySummary.activePaneID` | The Mac's focused pane, used as the phone's landing pane when it has no remembered one and the worktree has no agent (D75). |
+
+**Sidebar row fields.** The home list mirrors the Mac sidebar's rows, so the summary carries what those rows show. Like the phase 2 fields they are optional and additive:
+
+| Field | Meaning |
+|---|---|
+| `ProjectSummary.rowWorktreeID` | The worktree a folder Project's own row opens (`Project.rowWorktree`). The phone lists no child row for it. |
+| `ProjectSummary.isWorkspace` | Whether the Project is a Workspace: its icon, the Workspace filter, and no reorder of its rows. |
+| `WorktreeSummary.isMain` | The main checkout of a git Project. The phone orders rows main, pinned, rest, as the sidebar does. |
+| `WorktreeSummary.changes` | Uncommitted `+N −M` from `WorktreeLocalDiffMonitor`; left out when both are zero. |
+| `WorktreeSummary.pullRequest` | Number, state and draft flag of the worktree's Pull Request, from the Git Platform snapshots. |
+| `WorktreeSummary.hasUnread` | Whether the worktree is in the notification roll-up's unread set. |
+
+Project folding, the category filter and the search are state of the phone: the Mac's own sidebar state is not mirrored.
 
 ### Data Storage
 
@@ -404,7 +417,7 @@ offline (background, grace over)      failed(rejected | localNetworkDenied | inc
 
 **Input reliability** (D43). Terminal keys go through one ordered queue, batched about every 8 ms into a `terminal.sendEvents`. While disconnected, keys are **not** queued — replaying stale keystrokes into a shell that has moved on is dangerous — so the input is disabled with the reason shown. A failed send restores the draft. `RemoteClient` retries idempotent reads once.
 
-**Composer** (D54). The composer remembers the worktree it already created, so a retried "start agent" does not create a second one; Send requires `live`; and a send no longer navigates to the previous launch's result.
+**Composer** (D54). The composer remembers the worktree it already created, so a retried "start agent" does not create a second one; Send requires `live`; and a send no longer navigates to the previous launch's result. The prompt completes Agent Skills: the page reads `agent.listSkills` for the selected profile and target (an existing worktree, or the source ref and copy switches of one to create), so the list is the one the Mac's New Agent dialog shows. A phone text field does not report its caret, so the call being typed is the one the prompt ends with; the Skills button starts a call. A Mac without the method gives no completion. The paperclip attaches a file or folder as the Mac's dialog does, by its path in the prompt: the page browses the worktree the agent starts in with `hierarchy.listFiles` (the main checkout stands in for a worktree to create) and inserts the path relative to that directory, shell-quoted when needed. A project on another host has no paperclip.
 
 ### Terminal on the Phone
 

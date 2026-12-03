@@ -47,6 +47,17 @@ nonisolated struct RemoteSession: Sendable {
   var events: AsyncThrowingStream<IPC.EventFrame, Error>
 }
 
+/// What `hierarchy.createWorktree` makes: a branch, and the New Worktree
+/// form's choices for it. Each nil leaves the Mac's default.
+nonisolated struct NewWorktreeSpec: Equatable, Sendable {
+  var branch: String
+  /// What a new branch starts from.
+  var baseRef: String?
+  var fetchOrigin: Bool?
+  var copyIgnored: Bool?
+  var copyUntracked: Bool?
+}
+
 /// The network seam of the app. Reducers talk to the Mac only through this
 /// dependency, so connection, agents and pane-detail logic are testable
 /// without a gateway. The live value keeps one session (a control and an
@@ -84,9 +95,20 @@ nonisolated struct RemoteClient: Sendable {
   var sendKey: @Sendable (_ paneID: String, _ key: IPC.TerminalNamedKey) async throws -> Void
   /// `agent.listProfiles`: every profile the Mac knows, enabled or not.
   var listProfiles: @Sendable () async throws -> [IPC.AgentProfileSummary]
-  /// `hierarchy.createWorktree` with only a branch name (the Mac picks the
-  /// path); returns the new worktree's ID.
-  var createWorktree: @Sendable (_ projectID: String, _ branch: String) async throws -> String
+  /// `hierarchy.createWorktree` for a branch (the Mac picks the path);
+  /// returns the new worktree's ID.
+  var createWorktree: @Sendable (_ projectID: String, _ spec: NewWorktreeSpec) async throws -> String
+  /// `hierarchy.worktreeOptions`: the branches and defaults of a project's
+  /// New Worktree form. A Mac from before the method answers with an error.
+  var worktreeOptions: @Sendable (_ projectID: String) async throws -> IPC.WorktreeOptions
+  /// `agent.listSkills`: the Agent Skills an agent can call where it would
+  /// start, for the prompt's completion.
+  var listSkills: @Sendable (_ query: SkillQuery) async throws -> IPC.AgentSkillsResponse
+  /// `hierarchy.listFiles`: one directory of a project's working tree. A
+  /// nil worktree is the project's main checkout; `path` is relative to
+  /// the tree's root.
+  var listFiles:
+    @Sendable (_ projectID: String, _ worktreeID: String?, _ path: String) async throws -> IPC.FileListResponse
   /// `agent.launch` in the background with `prompt` as the agent's first
   /// message; returns the new pane's ID when the Mac created one.
   var launchAgent:
@@ -163,7 +185,14 @@ nonisolated extension RemoteClient: DependencyKey {
       sendInput: { try await sessions.sendInput($0, text: $1) },
       sendKey: { try await sessions.sendKey($0, key: $1) },
       listProfiles: { try await retryingOnce { try await sessions.listProfiles() } },
-      createWorktree: { try await sessions.createWorktree(projectID: $0, branch: $1) },
+      createWorktree: { try await sessions.createWorktree(projectID: $0, spec: $1) },
+      worktreeOptions: { projectID in try await retryingOnce { try await sessions.worktreeOptions(projectID: projectID) } },
+      listSkills: { query in try await retryingOnce { try await sessions.listSkills(query) } },
+      listFiles: { projectID, worktreeID, path in
+        try await retryingOnce {
+          try await sessions.listFiles(projectID: projectID, worktreeID: worktreeID, path: path)
+        }
+      },
       launchAgent: { try await sessions.launchAgent(projectID: $0, worktreeID: $1, profile: $2, prompt: $3) },
       attachStream: { try await sessions.attachStream($0, seat: $1, claim: $2) },
       setSeatSize: { try await sessions.setSeatSize($0, size: $1) },
@@ -191,6 +220,9 @@ nonisolated extension RemoteClient: DependencyKey {
     sendKey: unimplemented("RemoteClient.sendKey"),
     listProfiles: unimplemented("RemoteClient.listProfiles"),
     createWorktree: unimplemented("RemoteClient.createWorktree"),
+    worktreeOptions: unimplemented("RemoteClient.worktreeOptions"),
+    listSkills: unimplemented("RemoteClient.listSkills"),
+    listFiles: unimplemented("RemoteClient.listFiles"),
     launchAgent: unimplemented("RemoteClient.launchAgent"),
     attachStream: unimplemented("RemoteClient.attachStream"),
     setSeatSize: unimplemented("RemoteClient.setSeatSize"),
@@ -539,11 +571,40 @@ private actor LiveRemoteSessions {
     }
   }
 
-  func createWorktree(projectID: String, branch: String) async throws -> String {
-    let params = CreateWorktreeParams(projectID: ProjectID(raw: try Self.uuid(projectID)), name: branch, branch: branch)
+  func createWorktree(projectID: String, spec: NewWorktreeSpec) async throws -> String {
+    let params = CreateWorktreeParams(
+      projectID: ProjectID(raw: try Self.uuid(projectID)), name: spec.branch, branch: spec.branch,
+      baseRef: spec.baseRef, fetchOrigin: spec.fetchOrigin, copyIgnored: spec.copyIgnored,
+      copyUntracked: spec.copyUntracked)
     return try await withControl { control in
       try await control.call(.hierarchyCreateWorktree, params: params, as: CreateWorktreeResult.self)
     }.id.raw.uuidString
+  }
+
+  func worktreeOptions(projectID: String) async throws -> IPC.WorktreeOptions {
+    let request = IPC.DescribeRequest(id: try Self.uuid(projectID))
+    return try await withControl { control in
+      try await control.call(.hierarchyWorktreeOptions, params: request, as: IPC.WorktreeOptions.self)
+    }
+  }
+
+  func listFiles(projectID: String, worktreeID: String?, path: String) async throws -> IPC.FileListResponse {
+    let request = IPC.FileListRequest(
+      projectID: ProjectID(raw: try Self.uuid(projectID)),
+      worktreeID: try worktreeID.map { WorktreeID(raw: try Self.uuid($0)) }, path: path)
+    return try await withControl { control in
+      try await control.call(.hierarchyListFiles, params: request, as: IPC.FileListResponse.self)
+    }
+  }
+
+  func listSkills(_ query: SkillQuery) async throws -> IPC.AgentSkillsResponse {
+    let request = IPC.AgentSkillsRequest(
+      projectID: ProjectID(raw: try Self.uuid(query.projectID)), profile: query.profileID.uuidString,
+      worktreeID: try query.worktreeID.map { WorktreeID(raw: try Self.uuid($0)) }, sourceRef: query.sourceRef,
+      copyIgnored: query.copyIgnored, copyUntracked: query.copyUntracked)
+    return try await withControl { control in
+      try await control.call(.agentListSkills, params: request, as: IPC.AgentSkillsResponse.self)
+    }
   }
 
   func launchAgent(projectID: String, worktreeID: String, profile: String, prompt: String?) async throws -> String? {
@@ -569,6 +630,11 @@ private actor LiveRemoteSessions {
     let projectID: ProjectID
     let name: String
     let branch: String
+    /// Each nil leaves the Mac's default.
+    let baseRef: String?
+    let fetchOrigin: Bool?
+    let copyIgnored: Bool?
+    let copyUntracked: Bool?
   }
 
   private struct CreateWorktreeResult: Decodable, Sendable {

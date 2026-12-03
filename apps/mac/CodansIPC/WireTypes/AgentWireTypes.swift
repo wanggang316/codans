@@ -50,6 +50,74 @@ extension IPC {
     }
   }
 
+  /// Params for `agent.listSkills`: the Agent Skills the profile's agent
+  /// can call when it starts in the target. With `worktreeID` the agent
+  /// starts in that worktree. Without it the agent starts in the project's
+  /// one directory, or in a worktree that does not exist yet: its tracked
+  /// files then come from `sourceRef`, and the copy switches add the main
+  /// checkout's ignored and untracked files.
+  public struct AgentSkillsRequest: Codable, Equatable, Sendable {
+    public let projectID: ProjectID
+    /// A profile id or display name, as in `agent.launch`.
+    public let profile: String
+    public let worktreeID: WorktreeID?
+    public let sourceRef: String?
+    public let copyIgnored: Bool?
+    public let copyUntracked: Bool?
+
+    public init(
+      projectID: ProjectID,
+      profile: String,
+      worktreeID: WorktreeID? = nil,
+      sourceRef: String? = nil,
+      copyIgnored: Bool? = nil,
+      copyUntracked: Bool? = nil
+    ) {
+      self.projectID = projectID
+      self.profile = profile
+      self.worktreeID = worktreeID
+      self.sourceRef = sourceRef
+      self.copyIgnored = copyIgnored
+      self.copyUntracked = copyUntracked
+    }
+  }
+
+  /// One skill of `agent.listSkills`. No path: a paired device needs the
+  /// call, not where the skill is on the Mac.
+  public struct AgentSkillSummary: Codable, Equatable, Sendable, Identifiable {
+    public let name: String
+    /// First line of the skill's description.
+    public let summary: String?
+    /// The text that calls the skill in a prompt (`/name`, `$name`).
+    public let call: String
+
+    public var id: String { name }
+
+    public init(name: String, summary: String?, call: String) {
+      self.name = name
+      self.summary = summary
+      self.call = call
+    }
+  }
+
+  public struct AgentSkillsResponse: Codable, Equatable, Sendable {
+    public let skills: [AgentSkillSummary]
+    /// The character that starts a skill call. `nil` when the agent has no
+    /// verified skill call: `skills` is then empty.
+    public let callPrefix: String?
+    /// A call runs only as the first token of the prompt.
+    public let leadingOnly: Bool
+    /// Why the skills could not be read (a remote host did not answer).
+    public let failure: String?
+
+    public init(skills: [AgentSkillSummary], callPrefix: String?, leadingOnly: Bool, failure: String? = nil) {
+      self.skills = skills
+      self.callPrefix = callPrefix
+      self.leadingOnly = leadingOnly
+      self.failure = failure
+    }
+  }
+
   /// Params for `agent.launch`. `profile` names a profile by id or display
   /// name; when absent, `agent` picks the first enabled profile for that
   /// agent (falling back to the agent's bare preset). Placement overrides

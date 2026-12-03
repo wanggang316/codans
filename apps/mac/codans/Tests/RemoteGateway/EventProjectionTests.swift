@@ -71,4 +71,64 @@ struct EventProjectionTests {
     let panes = try #require(try summary().projects.first?.worktrees.first?.tabs.first?.panes)
     #expect(panes.allSatisfy { $0.isLive == nil })
   }
+
+  // MARK: - Sidebar row fields
+
+  private func rowSummary(
+    _ project: Project,
+    changes: (WorktreeID) -> LocalDiffStats? = { _ in nil },
+    pullRequest: (WorktreeID) -> PullRequestSnapshot? = { _ in nil },
+    hasUnread: (WorktreeID) -> Bool = { _ in false }
+  ) throws -> IPC.ProjectSummary {
+    let summary = EventProjection.hierarchySummary(
+      catalog: Catalog(projects: [project]),
+      handles: IPC.TargetHandles(tabs: [:], panes: [:]),
+      focusedPane: { _ in nil },
+      paneTitle: { _ in nil },
+      changes: changes,
+      pullRequest: pullRequest,
+      hasUnread: hasUnread)
+    return try #require(summary.projects.first)
+  }
+
+  @Test
+  func gitProjectMarksItsMainCheckoutAndHasNoRowWorktree() throws {
+    let main = Worktree(name: "main", path: "/repo", branch: "main")
+    let feature = Worktree(name: "feature", path: "/trees/feature", branch: "feature")
+    let project = try rowSummary(
+      Project(name: "repo", rootPath: "/repo", gitRoot: "/repo", worktrees: [feature, main]))
+    #expect(project.worktrees.map(\.isMain) == [false, true])
+    #expect(project.rowWorktreeID == nil)
+    #expect(project.isWorkspace == false)
+  }
+
+  @Test
+  func folderProjectRowStandsForItsWorktree() throws {
+    let root = Worktree(name: "notes", path: "/notes")
+    let project = try rowSummary(Project(name: "notes", rootPath: "/notes", worktrees: [root]))
+    #expect(project.rowWorktreeID == root.id.description)
+    #expect(project.worktrees.map(\.isMain) == [false])
+  }
+
+  @Test
+  func worktreeCarriesChangesPullRequestAndUnread() throws {
+    let dirty = Worktree(name: "dirty", path: "/trees/dirty", branch: "dirty")
+    let clean = Worktree(name: "clean", path: "/trees/clean", branch: "clean")
+    let snapshot = PullRequestSnapshot(
+      number: 42, title: "Fix", state: .open, isDraft: true, headRefName: "dirty", author: "a",
+      additions: 1, deletions: 0, commitCount: 1,
+      url: try #require(URL(string: "https://example.com/pr/42")), updatedAt: Date(timeIntervalSince1970: 0))
+    let project = try rowSummary(
+      Project(name: "repo", rootPath: "/repo", gitRoot: "/repo", worktrees: [dirty, clean]),
+      changes: { $0 == dirty.id ? LocalDiffStats(additions: 3, deletions: 1) : LocalDiffStats(additions: 0, deletions: 0) },
+      pullRequest: { $0 == dirty.id ? snapshot : nil },
+      hasUnread: { $0 == dirty.id })
+    #expect(project.worktrees[0].changes == IPC.ChangeSummary(additions: 3, deletions: 1))
+    #expect(project.worktrees[0].pullRequest == IPC.PullRequestSummary(number: 42, state: "open", isDraft: true))
+    #expect(project.worktrees[0].hasUnread == true)
+    // Nothing to show is left out, like the sidebar's chip.
+    #expect(project.worktrees[1].changes == nil)
+    #expect(project.worktrees[1].pullRequest == nil)
+    #expect(project.worktrees[1].hasUnread == false)
+  }
 }

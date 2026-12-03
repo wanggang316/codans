@@ -1241,6 +1241,15 @@ final class AppState {
       },
       agentLauncher: { spec in
         try await hierarchyClient.launchAgent(spec)
+      },
+      worktreeBranches: { repoRoot in
+        async let refs = (try? gitWorktreeClient.branchRefs(repoRoot)) ?? []
+        async let locals = (try? gitWorktreeClient.localBranchNames(repoRoot)) ?? []
+        async let auto = (try? gitWorktreeClient.defaultRemoteBranchRef(repoRoot)) ?? nil
+        return WorktreeBranches(
+          refs: await refs,
+          localBranches: await locals.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+          defaultRemoteRef: await auto)
       }
     )
   }
@@ -1476,7 +1485,10 @@ final class AppState {
             paneTitle: { agentStates?.title(for: $0) },
             activePaneID: Self.currentlyFocusedPane(catalog: catalog, lastFocusedPane: lastFocusedPane),
             liveDirectory: { runtime?.surface(for: $0)?.info.pwd },
-            paneIsLive: runtime.map { runtime in { runtime.surface(for: $0)?.isLive ?? false } }
+            paneIsLive: runtime.map { runtime in { runtime.surface(for: $0)?.isLive ?? false } },
+            changes: { self?.worktreeLocalDiffMonitor.stats[$0] ?? nil },
+            pullRequest: { self?.store?.gitPlatform.snapshots[$0] },
+            hasUnread: { self?.notificationRollup?.current.unreadWorktrees.contains($0) == true }
           )
         },
         agents: { (try? agentHandlers.listStates().agents) ?? [] }

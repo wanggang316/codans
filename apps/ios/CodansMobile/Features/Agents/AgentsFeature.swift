@@ -28,6 +28,10 @@ struct AgentsFeature {
       entries.values.filter { AgentGroup.Kind(state: $0.state) == .needsInput }.count
     }
 
+    var workingCount: Int {
+      entries.values.filter { AgentGroup.Kind(state: $0.state) == .working }.count
+    }
+
     /// The most urgent agent state in a worktree, with how many agents are
     /// in it, for the badge on the worktree row. Nil when no agent runs
     /// there.
