@@ -142,16 +142,10 @@ struct AgentsFeatureTests {
   }
 
   @Test
-  func rowIsTitledByTheWorktreeWhenTheTitleOnlyRepeatsTheAgent() {
-    let plain = AgentRowText(
-      sessionTitle: nil, tabTitle: "Codex", agentName: "Codex", projectName: "codans", worktreeName: "main")
-    #expect(plain.title == "main")
-    #expect(plain.detail == "Codex · codans")
-    let titled = AgentRowText(
-      sessionTitle: "Fix the relay", tabTitle: "codex", agentName: "Codex", projectName: "codans",
-      worktreeName: "main")
-    #expect(titled.title == "Fix the relay")
-    #expect(titled.detail == "Codex · codans › main")
+  func rowIsTitledByItsOwnTitleElseTheAgent() {
+    #expect(AgentRowText.title(sessionTitle: nil, tabTitle: " ", agentName: "Codex") == "Codex")
+    #expect(AgentRowText.title(sessionTitle: nil, tabTitle: "relay", agentName: "Codex") == "relay")
+    #expect(AgentRowText.title(sessionTitle: "Fix the relay", tabTitle: "relay", agentName: "Codex") == "Fix the relay")
   }
 
   @Test
