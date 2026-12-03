@@ -19,7 +19,9 @@ nonisolated enum AgentPromptOptions {
   /// it from a numbered list in the agent's answer. Lines between the
   /// options (descriptions, rules) are skipped.
   static func options(in lines: [String]) -> [Option] {
-    let found = lines.compactMap(parse)
+    let found = lines.indices.compactMap { index in
+      parse(lines[index]).map { joined($0, with: lines[(index + 1)...]) }
+    }
     guard var index = found.indices.last else { return [] }
     var run = [found[index]]
     while run[0].option.number > 1, index > 0, found[index - 1].option.number == run[0].option.number - 1 {
@@ -35,33 +37,77 @@ nonisolated enum AgentPromptOptions {
   private static let cursors: Set<Character> = ["❯", "›", ">", "▶", "▸", "→"]
   /// The sides of a box drawn around the prompt.
   private static let borders: Set<Character> = ["│", "┃", "|", "║"]
+  /// A title wraps onto no more rows than this.
+  private static let maxWrappedRows = 3
+  /// Cells an agent keeps free at the right edge when it wraps.
+  private static let wrapSlack = 2
 
-  private static func parse(_ line: String) -> (option: Option, hasCursor: Bool)? {
-    // A cell never written reads as NUL.
-    var rest = Substring(line.replacing("\0", with: " "))
-    func trim() { rest = rest.drop(while: \.isWhitespace) }
-    trim()
-    if let first = rest.first, borders.contains(first) {
-      rest = rest.dropFirst()
-      trim()
+  private struct Line {
+    var option: Option
+    let hasCursor: Bool
+    /// The cell where the title starts.
+    let titleColumn: Int
+    /// The cell after the last one the text uses, and the cells it could use.
+    var usedWidth: Int
+    let width: Int
+  }
+
+  /// The option with the rest of a title that wrapped. A row under the
+  /// title, at the title's indent, is the title's next part only when its
+  /// first word did not fit on the row above; else it is a description,
+  /// which starts at the same indent.
+  private static func joined(_ line: Line, with following: ArraySlice<String>) -> Line {
+    var line = line
+    for next in following.prefix(maxWrappedRows - 1) {
+      guard parse(next) == nil else { break }
+      let (cells, width) = content(of: next)
+      guard let start = cells.firstIndex(where: { !$0.isWhitespace }), start == line.titleColumn,
+        let end = cells.lastIndex(where: { !$0.isWhitespace })
+      else { break }
+      let text = String(cells[start...end])
+      let firstWord = text.prefix { !$0.isWhitespace }
+      guard line.usedWidth + 1 + firstWord.count > min(line.width, width) - wrapSlack else { break }
+      line.option = Option(number: line.option.number, title: line.option.title + " " + text)
+      line.usedWidth = end + 1
     }
+    return line
+  }
+
+  /// The cells of a row inside the box's sides, when it has them, and how
+  /// many cells text can use. A cell never written reads as NUL.
+  private static func content(of line: String) -> (cells: [Character], width: Int) {
+    var cells = line.map { $0 == "\0" ? " " : $0 }
+    var width = cells.count
+    if let last = cells.lastIndex(where: { !$0.isWhitespace }), borders.contains(cells[last]) {
+      cells[last] = " "
+      width = last
+    }
+    if let first = cells.firstIndex(where: { !$0.isWhitespace }), borders.contains(cells[first]) {
+      cells[first] = " "
+    }
+    return (cells, width)
+  }
+
+  private static func parse(_ line: String) -> Line? {
+    let (cells, width) = content(of: line)
+    var index = cells.firstIndex { !$0.isWhitespace } ?? cells.endIndex
+    func skipBlanks() { while index < cells.endIndex, cells[index].isWhitespace { index += 1 } }
     var hasCursor = false
-    if let first = rest.first, cursors.contains(first) {
+    if index < cells.endIndex, cursors.contains(cells[index]) {
       hasCursor = true
-      rest = rest.dropFirst()
-      trim()
+      index += 1
+      skipBlanks()
     }
-    let digits = rest.prefix(while: \.isASCIIDigit)
-    guard !digits.isEmpty, digits.count <= 2, let number = Int(digits) else { return nil }
-    rest = rest.dropFirst(digits.count)
-    guard rest.first == ".", rest.dropFirst().first == " " else { return nil }
-    rest = rest.dropFirst()
-    var title = rest.trimmingCharacters(in: .whitespaces)
-    if let last = title.last, borders.contains(last) {
-      title = title.dropLast().trimmingCharacters(in: .whitespaces)
-    }
-    guard !title.isEmpty else { return nil }
-    return (Option(number: number, title: title), hasCursor)
+    let digits = cells[index...].prefix(while: \.isASCIIDigit)
+    guard !digits.isEmpty, digits.count <= 2, let number = Int(String(digits)) else { return nil }
+    index += digits.count
+    guard index + 1 < cells.endIndex, cells[index] == ".", cells[index + 1] == " " else { return nil }
+    index += 1
+    skipBlanks()
+    guard index < cells.endIndex, let end = cells.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+    return Line(
+      option: Option(number: number, title: String(cells[index...end])), hasCursor: hasCursor,
+      titleColumn: index, usedWidth: end + 1, width: width)
   }
 }
 

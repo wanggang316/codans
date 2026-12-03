@@ -8,7 +8,7 @@ struct AgentPromptOptionsTests {
 
   @Test
   func aQuestionWithDescriptionsGivesItsOptionsInOrder() {
-    let screen = [
+    let screen = rows(columns: 64, [
       "❯ Use the question tool to ask me which retry strategy I prefer.",
       "────────────────────────────────",
       " ☐ Retry",
@@ -26,7 +26,7 @@ struct AgentPromptOptionsTests {
       "  5. Chat about this",
       "",
       "Enter to select · ↑/↓ to navigate · Esc to cancel",
-    ]
+    ])
     #expect(
       AgentPromptOptions.options(in: screen) == [
         Option(number: 1, title: "Exp backoff + jitter (Recommended)"),
@@ -101,5 +101,57 @@ struct AgentPromptOptionsTests {
   func cellsNeverWrittenReadAsBlank() {
     let screen = ["❯ 1. Yes\0\0\0\0", "  2. No\0\0\0"]
     #expect(AgentPromptOptions.options(in: screen).map(\.title) == ["Yes", "No"])
+  }
+
+  /// Rows as the terminal gives them: one character for each cell.
+  private func rows(columns: Int, _ lines: [String]) -> [String] {
+    lines.map { $0.padding(toLength: columns, withPad: " ", startingAt: 0) }
+  }
+
+  @Test
+  func aTitleThatWrapsIsReadWhole() {
+    let screen = rows(
+      columns: 58,
+      [
+        "Do you want to create TODO.md?",
+        "❯ 1. Yes",
+        "  2. Yes, and switch to accept edits (auto-approve file",
+        "     edits and common file commands) for this session",
+        "  3. No, and tell Claude what to do differently (esc)",
+      ])
+    #expect(
+      AgentPromptOptions.options(in: screen).map(\.title) == [
+        "Yes",
+        "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session",
+        "No, and tell Claude what to do differently (esc)",
+      ])
+  }
+
+  @Test
+  func aDescriptionUnderAShortTitleIsNotTheTitle() {
+    let screen = rows(
+      columns: 58,
+      [
+        "❯ 1. Biome",
+        "     Single Rust binary for lint + format, very fast,",
+        "     minimal config.",
+        "  2. oxlint",
+        "     Rust-based, extremely fast.",
+      ])
+    #expect(AgentPromptOptions.options(in: screen).map(\.title) == ["Biome", "oxlint"])
+  }
+
+  @Test
+  func aTitleThatWrapsInsideABoxIsReadWhole() {
+    let screen = [
+      "│ ❯ 1. Yes                          │",
+      "│   2. Yes, and don't ask again for │",
+      "│      rm commands in this folder   │",
+      "│   3. No                           │",
+    ]
+    #expect(
+      AgentPromptOptions.options(in: screen).map(\.title) == [
+        "Yes", "Yes, and don't ask again for rm commands in this folder", "No",
+      ])
   }
 }
