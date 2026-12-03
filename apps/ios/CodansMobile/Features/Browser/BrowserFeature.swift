@@ -17,8 +17,10 @@ struct BrowserFeature {
     /// A terminal just opened from here; the view goes to it and reports
     /// back with `openedTerminalHandled`.
     var openedTerminal: OpenedTerminal?
-    /// Why the Mac refused the last change to a row (rename, pin).
+    /// Why the Mac refused the last change to a row (rename, pin, archive).
     var rowActionFailure: String?
+    /// The worktrees the Mac is archiving for this device.
+    var archivingWorktrees: Set<String> = []
 
     var projects: [IPC.ProjectSummary] { hierarchy?.projects ?? [] }
 
@@ -77,6 +79,9 @@ struct BrowserFeature {
     case worktreePinSet(projectID: String, worktreeID: String, pinned: Bool)
     /// A new label for a worktree; its path and branch stay.
     case worktreeRenamed(projectID: String, worktreeID: String, name: String)
+    /// The Mac sidebar's Archive, after the person confirmed it.
+    case worktreeArchiveConfirmed(projectID: String, worktreeID: String)
+    case worktreeArchiveFinished(worktreeID: String, RemoteFailure?)
     case rowActionFailed(RemoteFailure)
     case rowActionFailureDismissed
   }
@@ -153,6 +158,22 @@ struct BrowserFeature {
         } catch: { error, send in
           await send(.rowActionFailed(RemoteFailure(error)))
         }
+
+      // The row stays until the Mac's `hierarchyChanged` event drops it.
+      case .worktreeArchiveConfirmed(let projectID, let worktreeID):
+        guard state.archivingWorktrees.insert(worktreeID).inserted else { return .none }
+        let archive = remoteClient.archiveWorktree
+        return .run { send in
+          try await archive(projectID, worktreeID)
+          await send(.worktreeArchiveFinished(worktreeID: worktreeID, nil))
+        } catch: { error, send in
+          await send(.worktreeArchiveFinished(worktreeID: worktreeID, RemoteFailure(error)))
+        }
+
+      case .worktreeArchiveFinished(let worktreeID, let failure):
+        state.archivingWorktrees.remove(worktreeID)
+        if let failure { state.rowActionFailure = failure.message }
+        return .none
 
       case .rowActionFailed(let failure):
         state.rowActionFailure = failure.message

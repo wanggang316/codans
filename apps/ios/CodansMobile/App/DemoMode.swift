@@ -249,9 +249,9 @@ enum DemoMode {
         createTab: { _, _ in DemoFixtures.paneID("build") },
         splitPane: { _, _ in DemoFixtures.paneID("server") },
         renameTab: { _, _ in },
-        closeTab: { _ in },
-        closePane: { _ in },
-        activateTab: { _ in }, renameWorktree: { _, _, _ in }, setWorktreePinned: { _, _, _ in }
+        closeTab: { _ in }, closePane: { _ in },
+        activateTab: { _ in }, renameWorktree: { _, _, _ in }, setWorktreePinned: { _, _, _ in },
+        archiveWorktree: { _, _ in try await Task.sleep(for: .seconds(2)) }
       )
     }
   }
