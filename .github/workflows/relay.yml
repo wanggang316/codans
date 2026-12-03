@@ -7,7 +7,9 @@
 # release if the new one does not come up. A restart drops every connected
 # Mac and phone for a moment; they reconnect by themselves.
 #
-# Secrets (repository, or the `relay` environment):
+# Secrets, kept in the `relay` environment with its deployment branches
+# limited to `main`, so that no other branch's workflow can read them (the
+# repository is public; fork pull requests get no secrets either way):
 #   RELAY_DEPLOY_SSH_KEY      private key allowed to log in as the deploy user
 #   RELAY_DEPLOY_KNOWN_HOSTS  the VM's known_hosts line(s); the job refuses to
 #                             connect to a host key that is not listed
