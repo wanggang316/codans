@@ -11,6 +11,12 @@ enum HomeMetrics {
   static let titleMaxWidth: CGFloat = 200
 }
 
+/// The worktree a Rename alert is for.
+private struct RenameTarget: Equatable {
+  let projectID: String
+  let worktreeID: String
+}
+
 /// The Mac's sidebar on the phone: a search field and the Mac's category
 /// filters over projects that fold, each with its worktrees in the Mac's
 /// order and what the Mac's rows say about them (main checkout, pin, Pull
@@ -29,6 +35,9 @@ struct HomeList: View {
   @State private var query = ""
   @State private var filter = HomeFilter.all
   @AppStorage("home.collapsedProjects") private var collapsed = CollapsedProjects()
+  /// The worktree whose label is being edited, and the text so far.
+  @State private var renaming: RenameTarget?
+  @State private var newName = ""
 
   private var health: ConnectionHealth { store.connection.health }
   private var canCompose: Bool { store.connection.terminalPermission == .interactive }
@@ -73,6 +82,28 @@ struct HomeList: View {
     .scrollDismissesKeyboard(.immediately)
     // The last row rests clear of the fade above the agents pill.
     .contentMargins(.bottom, Theme.Space.lg, for: .scrollContent)
+    .alert("Rename Worktree", isPresented: isRenaming, presenting: renaming) { target in
+      TextField("Name", text: $newName)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+      Button("Cancel", role: .cancel) {}
+      Button("Rename") {
+        store.send(
+          .browser(.worktreeRenamed(projectID: target.projectID, worktreeID: target.worktreeID, name: newName)))
+      }
+    } message: { _ in
+      Text("Changes the name in the list on the Mac and here. The branch and the folder stay.")
+    }
+    .alert(
+      "The Mac did not make the change",
+      isPresented: Binding(
+        get: { store.browser.rowActionFailure != nil },
+        set: { if !$0 { store.send(.browser(.rowActionFailureDismissed)) } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(store.browser.rowActionFailure ?? "")
+    }
     .background(Color.surface)
     .overlay {
       if let hierarchy = store.browser.hierarchy {
@@ -173,6 +204,25 @@ struct HomeList: View {
     if let branch = worktree.branch {
       Button("Copy Branch Name", systemImage: "doc.on.doc") { UIPasteboard.general.string = branch }
     }
+    // The list's own edits (D77): a device that may type, on a live link.
+    if canCompose, health.isLive {
+      Divider()
+      // A repository's main checkout always leads its project: no pin.
+      if project.isWorkspace == true || worktree.isMain != true {
+        Button(worktree.isPinned ? "Unpin" : "Pin", systemImage: worktree.isPinned ? "pin.slash" : "pin") {
+          store.send(
+            .browser(.worktreePinSet(projectID: project.id, worktreeID: worktree.id, pinned: !worktree.isPinned)))
+        }
+      }
+      Button("Rename…", systemImage: "pencil") {
+        newName = worktree.name
+        renaming = RenameTarget(projectID: project.id, worktreeID: worktree.id)
+      }
+    }
+  }
+
+  private var isRenaming: Binding<Bool> {
+    Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
   }
 
   @ViewBuilder

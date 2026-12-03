@@ -66,4 +66,50 @@ struct BrowserFeatureTests {
       $0.openTerminalFailure = .init(worktreeID: "W", message: "This device is view only.")
     }
   }
+
+  @Test
+  func pinAndRenameAskTheMacAndLeaveTheTreeToItsEvent() async {
+    let asked = LockIsolated<[String]>([])
+    let store = TestStore(initialState: BrowserFeature.State()) {
+      BrowserFeature()
+    } withDependencies: {
+      $0.remoteClient.setWorktreePinned = { project, worktree, pinned in
+        asked.withValue { $0.append("pin \(project) \(worktree) \(pinned)") }
+      }
+      $0.remoteClient.renameWorktree = { project, worktree, name in
+        asked.withValue { $0.append("rename \(project) \(worktree) \(name)") }
+      }
+    }
+
+    await store.send(.worktreePinSet(projectID: "P", worktreeID: "W", pinned: true))
+    await store.send(.worktreeRenamed(projectID: "P", worktreeID: "W", name: "  Hotfix "))
+    await store.finish()
+    #expect(asked.value == ["pin P W true", "rename P W Hotfix"])
+  }
+
+  @Test
+  func aBlankNameAsksNothing() async {
+    // `renameWorktree` is unimplemented here: calling it would fail the test.
+    let store = TestStore(initialState: BrowserFeature.State()) { BrowserFeature() }
+    await store.send(.worktreeRenamed(projectID: "P", worktreeID: "W", name: "   "))
+  }
+
+  @Test
+  func aRefusedRowChangeSaysWhy() async {
+    let store = TestStore(initialState: BrowserFeature.State()) {
+      BrowserFeature()
+    } withDependencies: {
+      $0.remoteClient.setWorktreePinned = { _, _, _ in
+        throw RemoteFailure(.forbidden, "This device is view only.")
+      }
+    }
+
+    await store.send(.worktreePinSet(projectID: "P", worktreeID: "W", pinned: true))
+    await store.receive(\.rowActionFailed) {
+      $0.rowActionFailure = "This device is view only."
+    }
+    await store.send(.rowActionFailureDismissed) {
+      $0.rowActionFailure = nil
+    }
+  }
 }

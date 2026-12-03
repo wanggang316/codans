@@ -17,6 +17,8 @@ struct BrowserFeature {
     /// A terminal just opened from here; the view goes to it and reports
     /// back with `openedTerminalHandled`.
     var openedTerminal: OpenedTerminal?
+    /// Why the Mac refused the last change to a row (rename, pin).
+    var rowActionFailure: String?
 
     var projects: [IPC.ProjectSummary] { hierarchy?.projects ?? [] }
 
@@ -71,6 +73,12 @@ struct BrowserFeature {
     case newTerminalTapped(projectID: String, worktreeID: String)
     case newTerminalFinished(worktreeID: String, Result<String, RemoteFailure>)
     case openedTerminalHandled
+    /// The Mac sidebar's Pin and Unpin, from a row's menu.
+    case worktreePinSet(projectID: String, worktreeID: String, pinned: Bool)
+    /// A new label for a worktree; its path and branch stay.
+    case worktreeRenamed(projectID: String, worktreeID: String, name: String)
+    case rowActionFailed(RemoteFailure)
+    case rowActionFailureDismissed
   }
 
   @Dependency(\.remoteClient) var remoteClient
@@ -123,6 +131,35 @@ struct BrowserFeature {
 
       case .openedTerminalHandled:
         state.openedTerminal = nil
+        return .none
+
+      // Neither changes the tree here: the Mac's `hierarchyChanged` event
+      // brings the new label, pin and order, so the list never shows a
+      // change the Mac refused.
+      case .worktreePinSet(let projectID, let worktreeID, let pinned):
+        let setPinned = remoteClient.setWorktreePinned
+        return .run { _ in
+          try await setPinned(projectID, worktreeID, pinned)
+        } catch: { error, send in
+          await send(.rowActionFailed(RemoteFailure(error)))
+        }
+
+      case .worktreeRenamed(let projectID, let worktreeID, let name):
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, state.worktree(id: worktreeID)?.worktree.name != trimmed else { return .none }
+        let rename = remoteClient.renameWorktree
+        return .run { _ in
+          try await rename(projectID, worktreeID, trimmed)
+        } catch: { error, send in
+          await send(.rowActionFailed(RemoteFailure(error)))
+        }
+
+      case .rowActionFailed(let failure):
+        state.rowActionFailure = failure.message
+        return .none
+
+      case .rowActionFailureDismissed:
+        state.rowActionFailure = nil
         return .none
       }
     }
