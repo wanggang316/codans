@@ -39,10 +39,19 @@ struct ComposerSheet: View {
     .task(id: OptionsKey(projectID: store.target?.projectID, isLive: store.isConnectionLive)) {
       store.send(.loadOptions)
     }
+    // The skills of the agent where it would start.
+    .task(id: SkillsKey(query: store.state.wantedSkills, isLive: store.isConnectionLive)) {
+      store.send(.loadSkills)
+    }
   }
 
   private struct OptionsKey: Equatable {
     let projectID: String?
+    let isLive: Bool
+  }
+
+  private struct SkillsKey: Equatable {
+    let query: SkillQuery?
     let isLive: Bool
   }
 
@@ -288,6 +297,7 @@ struct ComposerSheet: View {
 
   private var card: some View {
     VStack(alignment: .leading, spacing: Theme.Space.sm) {
+      skillList
       TextField(promptPlaceholder, text: $store.prompt, axis: .vertical)
         .font(.system(size: 17))
         .lineLimit(1...8)
@@ -306,6 +316,21 @@ struct ComposerSheet: View {
       }
       HStack(spacing: Theme.Space.sm) {
         agentMenu
+        if store.state.offersSkills {
+          Button {
+            store.send(.skillsTapped)
+            isFocused = true
+          } label: {
+            Image(systemName: "bolt")
+              .font(.system(size: 15, weight: .regular))
+              .foregroundStyle(Color.ink)
+              .frame(width: 36, height: 36)
+              .contentShape(.rect)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Skills")
+          .accessibilityIdentifier("composer-skills")
+        }
         Spacer(minLength: Theme.Space.xs)
         PrimaryCircleButton(isEnabled: store.canSend, isBusy: store.isSending, size: 40, action: send)
           .accessibilityLabel("Start Agent")
@@ -321,6 +346,51 @@ struct ComposerSheet: View {
     }
     .shadow(color: .black.opacity(0.06), radius: 16, y: 4)
   }
+
+  /// The skills the call at the end of the prompt lists. A tap puts the
+  /// skill's call in its place.
+  @ViewBuilder
+  private var skillList: some View {
+    let matches = store.state.skillMatches
+    if !matches.isEmpty {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(matches) { skill in
+            Button {
+              store.send(.skillPicked(skill))
+            } label: {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(skill.call)
+                  .font(.system(size: 15, weight: .medium))
+                  .foregroundStyle(Color.ink)
+                  .lineLimit(1)
+                if let summary = skill.summary {
+                  Text(summary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.inkSecondary)
+                    .lineLimit(1)
+                }
+              }
+              .frame(maxWidth: .infinity, minHeight: Self.skillRowHeight, maxHeight: Self.skillRowHeight, alignment: .leading)
+              .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("composer-skill-\(skill.name)")
+          }
+        }
+      }
+      // A scroll view takes all it is offered: size it to its rows, four
+      // at most, so a short list does not push the prompt down.
+      .frame(height: Self.skillRowHeight * min(CGFloat(matches.count), 4))
+      .scrollBounceBehavior(.basedOnSize)
+      .overlay(alignment: .bottom) {
+        Rectangle().fill(Color.hairline).frame(height: 1)
+      }
+      .accessibilityIdentifier("composer-skill-list")
+    }
+  }
+
+  private static let skillRowHeight: CGFloat = 46
 
   /// The agent, beside Send as in the Mac's dialog.
   private var agentMenu: some View {

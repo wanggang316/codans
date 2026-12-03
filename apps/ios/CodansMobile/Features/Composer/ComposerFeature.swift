@@ -34,6 +34,11 @@ struct ComposerFeature {
     var fetchOrigin = true
     var copyIgnored = false
     var copyUntracked = false
+    /// The selected agent's skills for `skillsQuery`, from
+    /// `agent.listSkills`. Nil until loaded, and for a Mac from before the
+    /// method: the prompt then has no completion.
+    var skills: IPC.AgentSkillsResponse?
+    var skillsQuery: SkillQuery?
     var isSending = false
     var errorMessage: String?
     /// Where the last launch landed, for the scene that sent it to
@@ -91,6 +96,45 @@ struct ComposerFeature {
         return "A branch named “\(local)” already exists. Choose a different name, or pick it under Worktree."
       }
       return nil
+    }
+
+    /// The skills to list for the agent and target on the page. Nil when
+    /// the agent takes no prompt, so has nowhere to call a skill.
+    var wantedSkills: SkillQuery? {
+      guard let target, let profile, profile.supportsPrompt else { return nil }
+      var query = SkillQuery(profileID: profile.id, projectID: target.projectID)
+      switch target {
+      case .worktree(_, let worktreeID):
+        query.worktreeID = worktreeID
+        return query
+      case .newWorktree:
+        query.sourceRef = selectedBaseRef
+      case .branch(_, let ref):
+        let checkout = ComposerFeature.checkout(ref, locals: options?.localBranches ?? [])
+        query.sourceRef = checkout.baseRef ?? checkout.branch
+      }
+      if options?.supportsCopy == true {
+        query.copyIgnored = copyIgnored
+        query.copyUntracked = copyUntracked
+      }
+      return query
+    }
+
+    /// The skill call the prompt ends with, when the agent has skills.
+    var typedSkill: ComposerSkills.Typed? {
+      guard let skills, let prefix = skills.callPrefix, !skills.skills.isEmpty else { return nil }
+      return ComposerSkills.typed(in: prompt, prefix: prefix, leadingOnly: skills.leadingOnly)
+    }
+
+    /// The skills the typed call lists. Empty when no call is being typed.
+    var skillMatches: [IPC.AgentSkillSummary] {
+      guard let skills, let prefix = skills.callPrefix, let typed = typedSkill else { return [] }
+      return ComposerSkills.matches(skills.skills, needle: typed.needle, prefix: prefix)
+    }
+
+    /// Whether the Skills button has something to open.
+    var offersSkills: Bool {
+      skills?.callPrefix != nil && skills?.skills.isEmpty == false
     }
 
     /// The worktree to create, with the form's switches when the Mac sent
@@ -157,6 +201,13 @@ struct ComposerFeature {
     /// changes.
     case loadOptions
     case optionsLoaded(projectID: String, IPC.WorktreeOptions?)
+    /// Reads the skills for `wantedSkills`, unless they are already here.
+    /// Sent by the page when the agent or the target changes.
+    case loadSkills
+    case skillsLoaded(SkillQuery, IPC.AgentSkillsResponse?)
+    /// The Skills button: starts a call, which opens the list.
+    case skillsTapped
+    case skillPicked(IPC.AgentSkillSummary)
     case sendTapped
     /// The Mac created the new worktree; the launch into it may still fail.
     case worktreeCreated(projectID: String, worktreeID: String)
@@ -243,6 +294,42 @@ struct ComposerFeature {
         }
         return .none
 
+      case .loadSkills:
+        guard let query = state.wantedSkills, state.isConnectionLive else {
+          state.skills = nil
+          state.skillsQuery = nil
+          return .cancel(id: CancelID.skills)
+        }
+        guard query != state.skillsQuery else { return .none }
+        // Another agent's or directory's skills must not complete here.
+        state.skills = nil
+        state.skillsQuery = query
+        let load = remoteClient.listSkills
+        return .run { send in
+          // A Mac from before the method, or a failed read: no completion.
+          await send(.skillsLoaded(query, try? await load(query)))
+        }
+        .cancellable(id: CancelID.skills, cancelInFlight: true)
+
+      case .skillsLoaded(let query, let skills):
+        guard query == state.skillsQuery else { return .none }
+        state.skills = skills
+        // Not kept as loaded: the next change of the page tries again.
+        if skills == nil { state.skillsQuery = nil }
+        return .none
+
+      case .skillsTapped:
+        guard let skills = state.skills, let prefix = skills.callPrefix, state.typedSkill == nil else {
+          return .none
+        }
+        state.prompt = ComposerSkills.insertingPrefix(prefix, into: state.prompt, leadingOnly: skills.leadingOnly)
+        return .none
+
+      case .skillPicked(let skill):
+        guard let typed = state.typedSkill else { return .none }
+        state.prompt = ComposerSkills.completing(state.prompt, typed: typed, with: skill)
+        return .none
+
       case .sendTapped:
         state.lastLaunch = nil
         guard state.canSend, let target = state.target, let profile = state.profile else { return .none }
@@ -323,7 +410,7 @@ struct ComposerFeature {
     }
   }
 
-  private nonisolated enum CancelID { case options }
+  private nonisolated enum CancelID { case options, skills }
 
   /// The branch a ref checks out and what it starts from: a local branch
   /// as it is; a remote-tracking ref (`origin/feature`) as its local

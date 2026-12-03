@@ -101,6 +101,9 @@ nonisolated struct RemoteClient: Sendable {
   /// `hierarchy.worktreeOptions`: the branches and defaults of a project's
   /// New Worktree form. A Mac from before the method answers with an error.
   var worktreeOptions: @Sendable (_ projectID: String) async throws -> IPC.WorktreeOptions
+  /// `agent.listSkills`: the Agent Skills an agent can call where it would
+  /// start, for the prompt's completion.
+  var listSkills: @Sendable (_ query: SkillQuery) async throws -> IPC.AgentSkillsResponse
   /// `agent.launch` in the background with `prompt` as the agent's first
   /// message; returns the new pane's ID when the Mac created one.
   var launchAgent:
@@ -179,6 +182,7 @@ nonisolated extension RemoteClient: DependencyKey {
       listProfiles: { try await retryingOnce { try await sessions.listProfiles() } },
       createWorktree: { try await sessions.createWorktree(projectID: $0, spec: $1) },
       worktreeOptions: { projectID in try await retryingOnce { try await sessions.worktreeOptions(projectID: projectID) } },
+      listSkills: { query in try await retryingOnce { try await sessions.listSkills(query) } },
       launchAgent: { try await sessions.launchAgent(projectID: $0, worktreeID: $1, profile: $2, prompt: $3) },
       attachStream: { try await sessions.attachStream($0, seat: $1, claim: $2) },
       setSeatSize: { try await sessions.setSeatSize($0, size: $1) },
@@ -207,6 +211,7 @@ nonisolated extension RemoteClient: DependencyKey {
     listProfiles: unimplemented("RemoteClient.listProfiles"),
     createWorktree: unimplemented("RemoteClient.createWorktree"),
     worktreeOptions: unimplemented("RemoteClient.worktreeOptions"),
+    listSkills: unimplemented("RemoteClient.listSkills"),
     launchAgent: unimplemented("RemoteClient.launchAgent"),
     attachStream: unimplemented("RemoteClient.attachStream"),
     setSeatSize: unimplemented("RemoteClient.setSeatSize"),
@@ -569,6 +574,16 @@ private actor LiveRemoteSessions {
     let request = IPC.DescribeRequest(id: try Self.uuid(projectID))
     return try await withControl { control in
       try await control.call(.hierarchyWorktreeOptions, params: request, as: IPC.WorktreeOptions.self)
+    }
+  }
+
+  func listSkills(_ query: SkillQuery) async throws -> IPC.AgentSkillsResponse {
+    let request = IPC.AgentSkillsRequest(
+      projectID: ProjectID(raw: try Self.uuid(query.projectID)), profile: query.profileID.uuidString,
+      worktreeID: try query.worktreeID.map { WorktreeID(raw: try Self.uuid($0)) }, sourceRef: query.sourceRef,
+      copyIgnored: query.copyIgnored, copyUntracked: query.copyUntracked)
+    return try await withControl { control in
+      try await control.call(.agentListSkills, params: request, as: IPC.AgentSkillsResponse.self)
     }
   }
 

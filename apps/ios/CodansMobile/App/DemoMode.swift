@@ -204,7 +204,7 @@ enum DemoMode {
         sendInput: { _, _ in }, sendKey: { _, _ in },
         listProfiles: { DemoFixtures.profiles },
         createWorktree: { _, _ in DemoFixtures.worktreeID },
-        worktreeOptions: { _ in DemoFixtures.worktreeOptions },
+        worktreeOptions: { _ in DemoFixtures.worktreeOptions }, listSkills: { _ in DemoFixtures.skills },
         launchAgent: { _, _, _, _ in nil },
         attachStream: { paneID, _, _ in
           AsyncThrowingStream { continuation in
@@ -377,6 +377,16 @@ nonisolated enum DemoFixtures {
       id: id, name: name, branch: isMain ? "main" : branch, isPinned: false, selectedTabID: tabs.first?.id,
       tabs: tabs, isMain: isMain, changes: changes, pullRequest: pullRequest)
   }
+
+  static let skills = IPC.AgentSkillsResponse(
+    skills: [
+      IPC.AgentSkillSummary(name: "code-review", summary: "Review the changes since a fixed point", call: "/code-review"),
+      IPC.AgentSkillSummary(name: "implement", summary: "Implement a task or spec as a verified change", call: "/implement"),
+      IPC.AgentSkillSummary(name: "pr-open", summary: "Open a pull request from a feature branch", call: "/pr-open"),
+      IPC.AgentSkillSummary(name: "release", summary: "Cut a stable release through a pull request", call: "/release"),
+      IPC.AgentSkillSummary(name: "tdd", summary: "Write the tests first", call: "/tdd"),
+    ],
+    callPrefix: "/", leadingOnly: false)
 
   static let worktreeOptions = IPC.WorktreeOptions(
     baseRefs: ["main", "feat/ios", "fix/zmx-reports", "spike/terminal-seat", "origin/main", "origin/release/1.8"],
