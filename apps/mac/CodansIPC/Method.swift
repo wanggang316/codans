@@ -36,6 +36,7 @@ extension IPC {
     // pipeline the toolbar Agents menu uses, optionally seeded with a
     // kickoff prompt.
     case agentListProfiles = "agent.listProfiles"
+    case agentListSkills = "agent.listSkills"
     case agentLaunch = "agent.launch"
     // `listStates` reads the Agents View's per-pane runtime state; `wait`
     // blocks server-side until a pane's agent reaches a condition or the

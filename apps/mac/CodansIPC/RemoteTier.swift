@@ -49,7 +49,7 @@ extension IPC.Method {
       .hierarchyDescribePane,
       .hierarchyResolveAlias, .hierarchyResolvePaneLabel, .hierarchyResolveWorktreeGlob,
       .hierarchyWorktreeOptions,
-      .agentListStates, .agentListProfiles,
+      .agentListStates, .agentListProfiles, .agentListSkills,
       .paneRead, .paneInfo, .paneAttachStream,
       .terminalReadText,
       .workspaceDescribe,

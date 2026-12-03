@@ -391,6 +391,10 @@ public final class MethodRouter {
     switch request.method {
     case .agentListProfiles:
       return Self.projectOutcome { h.listProfiles() }
+    case .agentListSkills:
+      return await Self.asyncOutcome {
+        try await h.listSkills(request.params.decoded(as: IPC.AgentSkillsRequest.self))
+      }
     case .agentLaunch:
       return await Self.asyncOutcome {
         try await h.launch(request.params.decoded(as: IPC.AgentLaunchRequest.self))
