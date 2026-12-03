@@ -334,6 +334,19 @@ struct TerminalInputChrome: View {
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if showsKeyBar {
+        // The reply buttons take the row while the agent waits on a choice.
+        if let agentStatus, store.screen.promptOptions.isEmpty {
+          AgentMessageBar(
+            agentName: agentStatus.name,
+            isAgentWorking: agentStatus.kind == .working,
+            isEnabled: store.canSendInput,
+            compose: {
+              keyboard.isFocused = false
+              keyboard.isComposing = true
+            },
+            stop: { store.send(.eventsRequested([.press("Escape")])) }
+          )
+        }
         keyBar
       }
     }
@@ -348,6 +361,7 @@ struct TerminalInputChrome: View {
     }
     .themeAnimation(keyboard.isComposing)
     .themeAnimation(store.screen.promptOptions)
+    .themeAnimation(agentStatus)
     .onAppear {
       keyboard.isFocused = true
       store.screen.watchesPrompt = agentStatus?.kind == .needsInput
