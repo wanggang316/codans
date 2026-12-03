@@ -319,14 +319,63 @@ nonisolated enum DemoFixtures {
           worktrees: [
             IPC.WorktreeSummary(
               id: worktreeID, name: "feat/ios", branch: "feat/ios", isPinned: false, selectedTabID: agentTabID,
-              tabs: [agentTab, buildTab]),
+              tabs: [agentTab, buildTab], isMain: false,
+              changes: IPC.ChangeSummary(additions: 128, deletions: 34),
+              pullRequest: IPC.PullRequestSummary(number: 574, state: "open", isDraft: false)),
             IPC.WorktreeSummary(
-              id: mainWorktreeID, name: "main", branch: "main", isPinned: true, selectedTabID: mainTab.id,
-              tabs: [mainTab]),
-          ])
+              id: mainWorktreeID, name: "main", branch: "main", isPinned: false, selectedTabID: mainTab.id,
+              tabs: [mainTab], isMain: true),
+            IPC.WorktreeSummary(
+              id: "B0000000-0000-0000-0000-000000000003", name: "fix-zmx-reports", branch: "fix/zmx-reports",
+              isPinned: true, selectedTabID: nil, tabs: [], isMain: false,
+              pullRequest: IPC.PullRequestSummary(number: 571, state: "merged", isDraft: false), hasUnread: true),
+          ], isWorkspace: false),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000002", name: "agent-workflow", isRemote: false,
+          selectedWorktreeID: nil,
+          worktrees: [
+            demoWorktree("B0000000-0000-0000-0000-000000000011", "main", isMain: true),
+            demoWorktree(
+              "B0000000-0000-0000-0000-000000000012", "second-agent", branch: "feat/second-agent",
+              changes: IPC.ChangeSummary(additions: 12, deletions: 0),
+              pullRequest: IPC.PullRequestSummary(number: 18, state: "open", isDraft: true)),
+          ], isWorkspace: false),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000003", name: "notes", isRemote: false, selectedWorktreeID: nil,
+          worktrees: [demoWorktree("B0000000-0000-0000-0000-000000000021", "notes", branch: nil)],
+          rowWorktreeID: "B0000000-0000-0000-0000-000000000021", isWorkspace: false),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000004", name: "harness-stack", isRemote: true,
+          selectedWorktreeID: nil,
+          worktrees: [
+            demoWorktree("B0000000-0000-0000-0000-000000000031", "main", isMain: true),
+            demoWorktree(
+              "B0000000-0000-0000-0000-000000000032", "document-page-level", branch: "fix/document-page-level",
+              tabs: 0),
+            demoWorktree("B0000000-0000-0000-0000-000000000033", "spike-layout", branch: "spike/layout", tabs: 2),
+          ], isWorkspace: false),
       ],
       selectedProjectID: projectID,
       activePaneID: paneID("claude"))
+  }
+
+  /// A worktree of the projects that only fill the home list: plain shell
+  /// tabs that no scenario opens.
+  private static func demoWorktree(
+    _ id: String, _ name: String, branch: String? = "main", tabs: Int = 1, isMain: Bool = false,
+    changes: IPC.ChangeSummary? = nil, pullRequest: IPC.PullRequestSummary? = nil
+  ) -> IPC.WorktreeSummary {
+    let tabs = (0..<tabs).map { index in
+      IPC.TabSummary(
+        id: "\(id)-T\(index)", handle: nil, title: "zsh", focusedPaneID: "\(id)-P\(index)",
+        panes: [
+          IPC.PaneSummary(
+            id: "\(id)-P\(index)", handle: nil, title: "zsh", agent: nil, labels: [], cwd: nil, isLive: true)
+        ])
+    }
+    return IPC.WorktreeSummary(
+      id: id, name: name, branch: isMain ? "main" : branch, isPinned: false, selectedTabID: tabs.first?.id,
+      tabs: tabs, isMain: isMain, changes: changes, pullRequest: pullRequest)
   }
 
   static var agents: [IPC.AgentStateEntry] {

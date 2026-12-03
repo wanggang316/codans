@@ -44,9 +44,14 @@ struct WorkspaceView: View {
         selectedWorktreeID: $selectedWorktreeID,
         showsSelection: sizeClass == .regular,
         actions: actions,
-        newAgent: { projectID in
-          store.send(.composer(.targetSelected(.newWorktree(projectID: projectID))))
+        newAgent: { target in
+          store.send(.composer(.targetSelected(target)))
           isComposerOpen = true
+        },
+        newTerminal: { projectID, worktreeID in
+          // Go there first: the new pane is followed only where the person is.
+          selectedWorktreeID = worktreeID
+          store.send(.browser(.newTerminalTapped(projectID: projectID, worktreeID: worktreeID)))
         }
       )
       .navigationTitle(store.connection.activeGateway?.displayName ?? "Codans")
@@ -64,6 +69,9 @@ struct WorkspaceView: View {
         // reconnect (its Send waits for live) instead of flickering away.
         if canCompose, store.browser.hierarchy != nil {
           ComposerPill(profile: store.composer.profile) { isComposerOpen = true }
+            .padding(.top, Theme.Space.xs)
+            // Starts above the pill so the fade is over before the glass.
+            .background { HomeBottomScrim().padding(.top, -Theme.Space.lg) }
         }
       }
       .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
@@ -249,204 +257,6 @@ struct WorkspaceView: View {
     case .worktree(_, let worktreeID): return browser.worktree(id: worktreeID) != nil
     case .newWorktree(let projectID): return browser.project(id: projectID) != nil
     }
-  }
-}
-
-// MARK: - Home list
-
-/// Projects as folders, each with its worktrees; skeleton rows until the
-/// first data arrives, the reconnecting strip on top while not live.
-private struct HomeList: View {
-  let store: StoreOf<AppFeature>
-  @Binding var selectedWorktreeID: String?
-  /// Whether the list sits beside its detail. Decided by the split view's
-  /// size class: the sidebar column itself always reports compact.
-  let showsSelection: Bool
-  let actions: HomeActions
-  let newAgent: (String) -> Void
-
-  private var health: ConnectionHealth { store.connection.health }
-
-  var body: some View {
-    List(selection: $selectedWorktreeID) {
-      // A row, not a top inset: an inset sits under the bar's scroll-edge
-      // effect and is hard to read there. Beside a detail column the strip
-      // sits over the detail instead, so it shows once.
-      if !showsSelection, health.isPaired, !health.isLive, store.browser.hierarchy != nil {
-        ConnectionBanner(
-          health: health,
-          retry: { store.send(.connection(.connectTapped)) },
-          pairAgain: actions.openPairing
-        )
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .selectionDisabled()
-      }
-      if store.browser.hierarchy == nil {
-        skeleton
-      } else {
-        ForEach(store.browser.projects, id: \.id) { project in
-          Section {
-            ProjectHeaderRow(project: project, canCompose: canCompose) { newAgent(project.id) }
-              .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 4, trailing: 12))
-              .listRowSeparator(.hidden)
-              .listRowBackground(Color.clear)
-              .selectionDisabled()
-            ForEach(project.worktrees, id: \.id) { worktree in
-              WorktreeRow(
-                worktree: worktree,
-                agents: store.agents.summary(forWorktree: worktree.id),
-                isStale: !health.isLive
-              )
-              .tag(worktree.id)
-              .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-              .listRowSeparator(.hidden)
-              .listRowBackground(rowBackground(worktree.id))
-            }
-          }
-        }
-      }
-    }
-    .listStyle(.plain)
-    .scrollContentBackground(.hidden)
-    .background(Color.surface)
-    .overlay {
-      if let hierarchy = store.browser.hierarchy, hierarchy.projects.isEmpty {
-        StateView(
-          symbol: "folder",
-          title: "No projects yet",
-          message: "Projects you add in Codans on your Mac show up here.")
-      }
-    }
-    .themeAnimation(health.isLive)
-    .themeAnimation(store.browser.hierarchy == nil)
-  }
-
-  private var canCompose: Bool { store.connection.terminalPermission == .interactive }
-
-  /// A soft rounded fill for the sidebar's selection instead of the
-  /// system's solid accent bar; compact width has no persistent selection.
-  @ViewBuilder
-  private func rowBackground(_ id: String) -> some View {
-    if showsSelection, selectedWorktreeID == id {
-      RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        .fill(Color.surfaceMuted)
-        .padding(.horizontal, Theme.Space.xs)
-    } else {
-      Color.clear
-    }
-  }
-
-  @ViewBuilder
-  private var skeleton: some View {
-    Section {
-      HStack(spacing: Theme.Space.sm) {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-          .fill(Color.surfaceMuted)
-          .frame(width: 22, height: 18)
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(Color.surfaceMuted)
-          .frame(width: 96, height: 14)
-      }
-      .listRowInsets(EdgeInsets(top: 18, leading: 20, bottom: 8, trailing: 16))
-      .listRowSeparator(.hidden)
-      .listRowBackground(Color.clear)
-      .selectionDisabled()
-      ForEach(0..<4, id: \.self) { index in
-        SkeletonRow(variant: [0.1, 0.8, 0.4, 0.65][index])
-          .padding(.leading, HomeMetrics.rowIndent)
-          .padding(.vertical, 6)
-          .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-          .listRowSeparator(.hidden)
-          .listRowBackground(Color.clear)
-          .selectionDisabled()
-      }
-    }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(health.title)
-    .accessibilityIdentifier("home-skeleton")
-  }
-}
-
-enum HomeMetrics {
-  /// Worktree rows start under the project's name, past its folder glyph.
-  static let rowIndent: CGFloat = 34
-  /// Room for the title between the iPad sidebar's toolbar buttons.
-  static let titleMaxWidth: CGFloat = 200
-}
-
-private struct ProjectHeaderRow: View {
-  let project: IPC.ProjectSummary
-  let canCompose: Bool
-  let newAgent: () -> Void
-
-  var body: some View {
-    HStack(spacing: Theme.Space.sm) {
-      Image(systemName: "folder")
-        .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
-        .frame(width: 22)
-        .accessibilityHidden(true)
-      Text(project.name)
-        .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(Color.ink)
-        .lineLimit(1)
-      Spacer(minLength: Theme.Space.xs)
-      if canCompose {
-        Button(action: newAgent) {
-          Image(systemName: "square.and.pencil")
-            .font(.system(size: 17, weight: .regular))
-            .foregroundStyle(Color.inkSecondary)
-            .frame(width: 36, height: 36)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("New Agent in \(project.name)")
-        .accessibilityIdentifier("project-new-agent")
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
-private struct WorktreeRow: View {
-  let worktree: IPC.WorktreeSummary
-  let agents: AgentSummary?
-  let isStale: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(worktree.name)
-        .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
-        .lineLimit(1)
-      HStack(spacing: Theme.Space.xs) {
-        Text(detail)
-          .font(.rowDetail)
-          .foregroundStyle(Color.inkSecondary)
-          .lineLimit(1)
-        if let agents, agents.kind != .idle {
-          AgentChip(kind: agents.kind, count: agents.count)
-        }
-      }
-    }
-    .padding(.leading, HomeMetrics.rowIndent)
-    .padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(.rect)
-    // Old data stays readable but reads as old.
-    .opacity(isStale ? 0.5 : 1)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("worktree-row")
-  }
-
-  /// The branch when it says something the name does not, and the tabs.
-  private var detail: String {
-    let tabs = worktree.tabs.count == 1 ? "1 tab" : "\(worktree.tabs.count) tabs"
-    guard let branch = worktree.branch, branch != worktree.name else { return tabs }
-    return "\(branch) · \(tabs)"
   }
 }
 
