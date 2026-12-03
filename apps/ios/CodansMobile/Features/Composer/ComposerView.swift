@@ -35,6 +35,15 @@ struct ComposerSheet: View {
     }
     .background(Color.surface)
     .onAppear { isFocused = true }
+    // The Mac's New Worktree form for the project on the page.
+    .task(id: OptionsKey(projectID: store.target?.projectID, isLive: store.isConnectionLive)) {
+      store.send(.loadOptions)
+    }
+  }
+
+  private struct OptionsKey: Equatable {
+    let projectID: String?
+    let isLive: Bool
   }
 
   private var header: some View {
@@ -57,7 +66,7 @@ struct ComposerSheet: View {
         .accessibilityLabel("Close")
         .accessibilityIdentifier("composer-close")
         Spacer()
-        if isNewWorktree {
+        if store.target?.createsWorktree == true {
           Button {
             $store.showsWorktreeOptions.wrappedValue.toggle()
           } label: {
@@ -94,6 +103,17 @@ struct ComposerSheet: View {
     return false
   }
 
+  /// The ref of a branch target.
+  private var checkoutRef: String? {
+    guard case .branch(_, let ref) = store.target else { return nil }
+    return ref
+  }
+
+  private var targetTitle: String {
+    if isNewWorktree { return "New worktree" }
+    return checkoutRef ?? worktree?.name ?? "Choose a worktree"
+  }
+
   private var context: some View {
     VStack(alignment: .leading, spacing: 0) {
       ContextRow(symbol: "laptopcomputer", title: macName)
@@ -122,12 +142,13 @@ struct ComposerSheet: View {
               }
             }
           }
+          // Branches without a worktree: the Mac checks one out into a new
+          // worktree first, as its own dialog does.
+          branchSection("Local Branches", refs: store.state.freeLocalBranches, in: project)
+          branchSection("Remote Branches", refs: store.state.remoteBranches, in: project)
         }
       } label: {
-        ContextRow(
-          symbol: "square.on.square.dashed",
-          title: isNewWorktree ? "New worktree" : worktree?.name ?? "Choose a worktree",
-          isMenu: true)
+        ContextRow(symbol: "square.on.square.dashed", title: targetTitle, isMenu: true)
       }
       .disabled(project == nil)
       .accessibilityIdentifier("composer-target")
@@ -144,22 +165,21 @@ struct ComposerSheet: View {
             .accessibilityIdentifier("composer-branch")
         }
         .frame(minHeight: 48)
-        if store.showsWorktreeOptions {
-          HStack(spacing: 14) {
-            ContextGlyph(symbol: "arrow.turn.down.right")
-            Text("Base")
-              .font(.system(size: 17))
-              .foregroundStyle(Color.inkSecondary)
-            TextField("Default branch", text: $store.baseRef)
-              .font(.system(size: 17))
-              .foregroundStyle(Color.ink)
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-              .accessibilityLabel("Base ref")
-              .accessibilityIdentifier("composer-base-ref")
-          }
-          .frame(minHeight: 48)
+        if let note = store.state.branchNote {
+          Text(note)
+            .font(.system(size: 13))
+            .foregroundStyle(Color.needsInput)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 40)
+            .padding(.bottom, Theme.Space.xs)
+            .accessibilityIdentifier("composer-branch-note")
         }
+        if store.showsWorktreeOptions {
+          baseRefRow
+          optionSwitches
+        }
+      } else if checkoutRef != nil {
+        if store.showsWorktreeOptions { optionSwitches }
       } else if let branch = worktree?.branch, branch != worktree?.name {
         // Most worktrees are named after their branch; repeating it adds
         // a row that says nothing.
@@ -167,6 +187,90 @@ struct ComposerSheet: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder
+  private func branchSection(_ title: String, refs: [String], in project: IPC.ProjectSummary) -> some View {
+    if !refs.isEmpty {
+      Section(title) {
+        ForEach(refs, id: \.self) { ref in
+          Button(ref) {
+            store.send(
+              .targetSelected(
+                ComposerFeature.target(forRef: ref, in: project, locals: store.options?.localBranches ?? [])))
+          }
+        }
+      }
+    }
+  }
+
+  /// What the new branch starts from: a menu of the Mac's refs, or a typed
+  /// ref for a Mac that sent no form.
+  private var baseRefRow: some View {
+    HStack(spacing: 14) {
+      ContextGlyph(symbol: "arrow.turn.down.right")
+      Text("Base")
+        .font(.system(size: 17))
+        .foregroundStyle(Color.inkSecondary)
+      if store.isLoadingOptions {
+        ProgressView().controlSize(.small)
+      } else if let options = store.options, !options.baseRefs.isEmpty {
+        Menu {
+          ForEach(options.baseRefs, id: \.self) { ref in
+            Button {
+              $store.baseRef.wrappedValue = ref
+            } label: {
+              if ref == store.state.selectedBaseRef {
+                Label(ref, systemImage: "checkmark")
+              } else {
+                Text(ref)
+              }
+            }
+          }
+        } label: {
+          HStack(spacing: 6) {
+            Text(store.state.selectedBaseRef ?? "HEAD")
+              .font(.system(size: 17))
+              .foregroundStyle(Color.ink)
+              .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(Color.inkTertiary)
+              .accessibilityHidden(true)
+          }
+          .contentShape(.rect)
+        }
+        .accessibilityLabel("Base ref")
+        .accessibilityIdentifier("composer-base-ref")
+      } else {
+        TextField("Default branch", text: $store.baseRef)
+          .font(.system(size: 17))
+          .foregroundStyle(Color.ink)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityLabel("Base ref")
+          .accessibilityIdentifier("composer-base-ref")
+      }
+      Spacer(minLength: 0)
+    }
+    .frame(minHeight: 48)
+  }
+
+  /// The Mac form's switches. Without the form there is nothing to show:
+  /// the Mac's own settings apply.
+  @ViewBuilder
+  private var optionSwitches: some View {
+    if let options = store.options {
+      OptionSwitch(symbol: "arrow.down.circle", title: "Fetch origin first", isOn: $store.fetchOrigin)
+        .accessibilityIdentifier("composer-fetch-origin")
+      // Copying is local to the Mac: a project on another host has none.
+      if options.supportsCopy {
+        OptionSwitch(symbol: "eye.slash", title: "Copy ignored files", isOn: $store.copyIgnored)
+          .accessibilityIdentifier("composer-copy-ignored")
+        OptionSwitch(symbol: "doc.badge.plus", title: "Copy untracked files", isOn: $store.copyUntracked)
+          .accessibilityIdentifier("composer-copy-untracked")
+      }
+    }
   }
 
   /// Switching project keeps the kind of target: a new worktree stays a new
@@ -281,6 +385,23 @@ private struct ContextGlyph: View {
       .foregroundStyle(Color.inkSecondary)
       .frame(width: 26)
       .accessibilityHidden(true)
+  }
+}
+
+private struct OptionSwitch: View {
+  let symbol: String
+  let title: String
+  @Binding var isOn: Bool
+
+  var body: some View {
+    HStack(spacing: 14) {
+      ContextGlyph(symbol: symbol)
+      Toggle(title, isOn: $isOn)
+        .font(.system(size: 17))
+        .foregroundStyle(Color.ink)
+        .tint(Color.working)
+    }
+    .frame(minHeight: 48)
   }
 }
 

@@ -262,7 +262,7 @@ struct WorkspaceView: View {
   private static func exists(_ target: ComposerFeature.Target, in browser: BrowserFeature.State) -> Bool {
     switch target {
     case .worktree(_, let worktreeID): return browser.worktree(id: worktreeID) != nil
-    case .newWorktree(let projectID): return browser.project(id: projectID) != nil
+    case .newWorktree(let projectID), .branch(let projectID, _): return browser.project(id: projectID) != nil
     }
   }
 }

@@ -201,10 +201,10 @@ enum DemoMode {
         isReachable: { true },
         isReachableOnLAN: { _, _ in false },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
-        sendInput: { _, _ in },
-        sendKey: { _, _ in },
+        sendInput: { _, _ in }, sendKey: { _, _ in },
         listProfiles: { DemoFixtures.profiles },
-        createWorktree: { _, _, _ in DemoFixtures.worktreeID },
+        createWorktree: { _, _ in DemoFixtures.worktreeID },
+        worktreeOptions: { _ in DemoFixtures.worktreeOptions },
         launchAgent: { _, _, _, _ in nil },
         attachStream: { paneID, _, _ in
           AsyncThrowingStream { continuation in
@@ -377,6 +377,12 @@ nonisolated enum DemoFixtures {
       id: id, name: name, branch: isMain ? "main" : branch, isPinned: false, selectedTabID: tabs.first?.id,
       tabs: tabs, isMain: isMain, changes: changes, pullRequest: pullRequest)
   }
+
+  static let worktreeOptions = IPC.WorktreeOptions(
+    baseRefs: ["main", "feat/ios", "fix/zmx-reports", "spike/terminal-seat", "origin/main", "origin/release/1.8"],
+    localBranches: ["feat/ios", "fix/zmx-reports", "main", "spike/terminal-seat"],
+    heldBranches: ["main", "feat/ios", "fix/zmx-reports"], defaultBaseRef: "origin/main", fetchOrigin: true,
+    copyIgnored: false, copyUntracked: false, supportsCopy: true)
 
   static var agents: [IPC.AgentStateEntry] {
     [
