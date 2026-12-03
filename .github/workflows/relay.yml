@@ -1,0 +1,96 @@
+# Test apps/relay on every pull request, and deploy it to the nanops VM on
+# every push to main that touches it.
+#
+# The deploy job runs `make deploy`, the same target used by hand: it
+# uploads a release to /opt/codans-relay/releases/<sha-ts>/ and runs
+# deploy/activate.sh, which goes back to the previous release when the new
+# one does not answer its health probe.
+#
+# Secrets, on the `relay-production` environment (only runs on main can
+# read them):
+#   RELAY_DEPLOY_SSH_KEY      private key that may log in as the deploy user
+#   RELAY_DEPLOY_KNOWN_HOSTS  the VM's host key lines (`ssh-keyscan <vm>`,
+#                             checked against the VM), so the job never
+#                             trusts a host key on first use
+name: relay
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/relay/**"
+      - ".github/workflows/relay.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/relay/**"
+      - ".github/workflows/relay.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/relay/go.mod
+          cache-dependency-path: apps/relay/go.sum
+
+      - run: make test
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: relay-production
+      url: https://relay.codans.dev/healthz
+    # Deploys run one at a time and in order. A queued deploy is not
+    # cancelled, so main's newest commit is always the last one activated.
+    concurrency:
+      group: relay-deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/relay/go.mod
+          cache-dependency-path: apps/relay/go.sum
+
+      - name: Install the deploy key
+        env:
+          RELAY_DEPLOY_SSH_KEY: ${{ secrets.RELAY_DEPLOY_SSH_KEY }}
+          RELAY_DEPLOY_KNOWN_HOSTS: ${{ secrets.RELAY_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [ -n "$RELAY_DEPLOY_SSH_KEY" ] || { echo "::error::RELAY_DEPLOY_SSH_KEY is not set"; exit 1; }
+          [ -n "$RELAY_DEPLOY_KNOWN_HOSTS" ] || { echo "::error::RELAY_DEPLOY_KNOWN_HOSTS is not set"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$RELAY_DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$RELAY_DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy
+        run: make deploy DEPLOY_KEY=~/.ssh/deploy
+
+      # activate.sh already checked the relay on the VM; this checks the
+      # public path through Caddy.
+      - name: Check the public endpoint
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors https://relay.codans.dev/healthz
+
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f ~/.ssh/deploy

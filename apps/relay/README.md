@@ -50,6 +50,17 @@ make deploy        # build linux/amd64, upload to /opt/codans-relay/releases/<sh
 
 `deploy/activate.sh` installs the systemd unit, points
 `/opt/codans-relay/current` at the new release and restarts the service.
+It then polls `/healthz` on the VM for 10 s; when the new release does not
+answer, it goes back to the previous release and fails.
+
+A push to `main` that touches `apps/relay/` runs the same `make deploy`
+from GitHub Actions after the tests pass
+([relay.yml](../../.github/workflows/relay.yml)). The job reads two secrets
+from the `relay-production` environment: `RELAY_DEPLOY_SSH_KEY` (the
+private key) and `RELAY_DEPLOY_KNOWN_HOSTS` (the VM's host key lines, from
+`ssh-keyscan <vm>`). Each deploy restarts the relay, which closes the open
+sessions.
+
 The Caddy snippet is installed once by hand:
 
 ```bash
