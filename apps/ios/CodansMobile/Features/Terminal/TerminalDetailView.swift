@@ -85,6 +85,7 @@ struct TerminalDetailView: View {
             TerminalInputChrome(
               store: focused,
               agent: location.pane.agent,
+              agentStatus: agentStatus(ofPane: location.pane.id),
               keyboard: keyboard,
               onShortcut: { handle($0, location: location, focused: focused) }
             )
@@ -105,6 +106,7 @@ struct TerminalDetailView: View {
           TerminalPaneView(
             store: focused,
             agent: location.pane.agent,
+            agentStatus: agentStatus(ofPane: location.pane.id),
             keyboard: keyboard,
             onShortcut: { handle($0, location: location, focused: focused) },
             onCloseRequested: { closeConfirmation = .pane },
@@ -292,6 +294,12 @@ struct TerminalDetailView: View {
       Task { @MainActor in paneStore.send(.locationChanged(locator)) }
     }
     return paneStore
+  }
+
+  private func agentStatus(ofPane paneID: String) -> TerminalAgentStatus? {
+    store.agents.entries[paneID].map {
+      TerminalAgentStatus(name: $0.agentName, kind: AgentGroup.Kind(state: $0.state))
+    }
   }
 
   private func streamedPaneIDs(_ location: PaneLocation) -> Set<String> {

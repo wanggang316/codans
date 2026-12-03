@@ -31,6 +31,19 @@ final class TerminalScreenModel {
   /// jump back.
   var isFollowingBottom = true
 
+  /// The numbered choices on screen while `watchesPrompt`: what the agent
+  /// in the pane is asking, offered as buttons.
+  private(set) var promptOptions: [AgentPromptOptions.Option] = []
+  /// Set while the pane's agent waits for an answer; the screen is read
+  /// for a prompt only then.
+  @ObservationIgnored var watchesPrompt = false {
+    didSet {
+      guard watchesPrompt != oldValue else { return }
+      if watchesPrompt { readPrompt() } else if !promptOptions.isEmpty { promptOptions = [] }
+    }
+  }
+  @ObservationIgnored private var isPromptReadQueued = false
+
   /// Created on first use: a model the tests drive never builds UIKit.
   @ObservationIgnored private var terminalView: MirrorTerminalView?
   /// The scroll view hosting `view`, for zoom and jump commands.
@@ -124,6 +137,24 @@ final class TerminalScreenModel {
     }
     view.feed(byteArray: [UInt8](data)[...])
     host?.outputDidArrive()
+    queuePromptRead()
+  }
+
+  /// A prompt is drawn over several frames; read it once they settle.
+  private func queuePromptRead() {
+    guard watchesPrompt, !isPromptReadQueued else { return }
+    isPromptReadQueued = true
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(120))
+      self?.isPromptReadQueued = false
+      self?.readPrompt()
+    }
+  }
+
+  private func readPrompt() {
+    guard watchesPrompt, let terminalView else { return }
+    let options = AgentPromptOptions.options(in: terminalView.screenLines())
+    if options != promptOptions { promptOptions = options }
   }
 
   func resize(cols: Int, rows: Int) {

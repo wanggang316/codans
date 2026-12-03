@@ -322,6 +322,14 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     return (col, max(Int(point.y / cell.height), 0))
   }
 
+  /// The rows on screen as text, top to bottom.
+  func screenLines() -> [String] {
+    let terminal = getTerminal()
+    return (0..<terminal.rows).map { row in
+      String((0..<terminal.cols).map { terminal.getCharacter(col: $0, row: row) ?? " " })
+    }
+  }
+
   /// The characters of a buffer row that is on screen.
   private func characters(inRow row: Int) -> [Character] {
     let terminal = getTerminal()
