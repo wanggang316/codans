@@ -339,7 +339,7 @@ nonisolated enum DemoFixtures {
               id: "B0000000-0000-0000-0000-000000000003", name: "fix-zmx-reports", branch: "fix/zmx-reports",
               isPinned: true, selectedTabID: nil, tabs: [], isMain: false,
               pullRequest: IPC.PullRequestSummary(number: 571, state: "merged", isDraft: false), hasUnread: true),
-          ], isWorkspace: false),
+          ], isWorkspace: false, iconSymbol: "infinity", colorHex: "#1594F9"),
         IPC.ProjectSummary(
           id: "A0000000-0000-0000-0000-000000000002", name: "agent-workflow", isRemote: false,
           selectedWorktreeID: nil,
@@ -349,7 +349,7 @@ nonisolated enum DemoFixtures {
               "B0000000-0000-0000-0000-000000000012", "second-agent", branch: "feat/second-agent",
               changes: IPC.ChangeSummary(additions: 12, deletions: 0),
               pullRequest: IPC.PullRequestSummary(number: 18, state: "open", isDraft: true)),
-          ], isWorkspace: false),
+          ], isWorkspace: false, iconSymbol: "hammer", colorHex: "#F29A46"),
         IPC.ProjectSummary(
           id: "A0000000-0000-0000-0000-000000000003", name: "notes", isRemote: false, selectedWorktreeID: nil,
           worktrees: [demoWorktree("B0000000-0000-0000-0000-000000000021", "notes", branch: nil)],

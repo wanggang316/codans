@@ -1,3 +1,4 @@
+import CodansCore
 import CodansIPC
 import ComposableArchitecture
 import SwiftUI
@@ -502,7 +503,7 @@ private struct ProjectHeaderRow: View {
     HStack(spacing: Theme.Space.sm) {
       Image(systemName: symbol)
         .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
+        .foregroundStyle(tint)
         .frame(width: HomeMetrics.glyphWidth)
         .accessibilityHidden(true)
       Text(project.name)
@@ -528,9 +529,17 @@ private struct ProjectHeaderRow: View {
     .contentShape(.rect)
   }
 
+  /// The Mac's icon for the project when it is a symbol this system has,
+  /// else the glyph for the kind of project.
   private var symbol: String {
+    if let name = project.iconSymbol, UIImage(systemName: name) != nil { return name }
     if project.isWorkspace == true { return "square.stack.3d.up" }
     return project.isRemote ? "network" : "folder"
+  }
+
+  /// The project's color on the Mac, which tints its icon there too.
+  private var tint: Color {
+    project.colorHex.flatMap(ProjectColor.parseHex) ?? Color.ink
   }
 }
 

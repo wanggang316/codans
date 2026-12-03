@@ -60,6 +60,13 @@ extension IPC {
     public let rowWorktreeID: String?
     /// Whether the Project is a Workspace. Absent from older servers.
     public let isWorkspace: Bool?
+    /// The SF Symbol the Project's row shows, when the user picked one.
+    /// Nil for the default glyph and for custom artwork, which stays on the
+    /// Mac. Absent from older servers.
+    public let iconSymbol: String?
+    /// The Project's color as `#RRGGBB`, which tints its icon. Nil for no
+    /// color. Absent from older servers.
+    public let colorHex: String?
 
     public init(
       id: String,
@@ -68,7 +75,9 @@ extension IPC {
       selectedWorktreeID: String?,
       worktrees: [WorktreeSummary],
       rowWorktreeID: String? = nil,
-      isWorkspace: Bool? = nil
+      isWorkspace: Bool? = nil,
+      iconSymbol: String? = nil,
+      colorHex: String? = nil
     ) {
       self.id = id
       self.name = name
@@ -77,6 +86,8 @@ extension IPC {
       self.worktrees = worktrees
       self.rowWorktreeID = rowWorktreeID
       self.isWorkspace = isWorkspace
+      self.iconSymbol = iconSymbol
+      self.colorHex = colorHex
     }
   }
 

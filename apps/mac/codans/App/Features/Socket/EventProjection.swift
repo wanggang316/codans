@@ -75,7 +75,12 @@ enum EventProjection {
             )
           },
           rowWorktreeID: project.rowWorktree?.id.description,
-          isWorkspace: project.isWorkspace
+          isWorkspace: project.isWorkspace,
+          iconSymbol: project.icon.flatMap { icon in
+            if case .symbol(let name) = icon { return name }
+            return nil
+          },
+          colorHex: project.color?.hexValue
         )
       },
       selectedProjectID: catalog.selectedProjectID?.description,
