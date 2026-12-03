@@ -46,29 +46,36 @@ struct MuxPair: Sendable {
 }
 
 struct RemoteMuxTests {
+  private static func decodeOne(_ bytes: Data) throws -> RemoteMux.Frame? {
+    var buffer = bytes
+    return try RemoteMux.decode(from: &buffer)
+  }
+
   @Test
   func framesRoundTripAndWaitForMoreBytes() throws {
     let frame = RemoteMux.Frame(type: .data, channel: 0x0102_0304, payload: Data("hello".utf8))
-    var buffer = RemoteMux.encode(frame) + RemoteMux.encode(RemoteMux.Frame(type: .close, channel: 7))
-    let partial = buffer.prefix(11)
-    var incomplete = Data(partial)
-    #expect(try RemoteMux.decode(from: incomplete) == nil)
-    #expect(try RemoteMux.decode(from: buffer) == frame)
-    #expect(try RemoteMux.decode(from: buffer) == RemoteMux.Frame(type: .close, channel: 7))
+    let close = RemoteMux.Frame(type: .close, channel: 7)
+    var buffer = RemoteMux.encode(frame) + RemoteMux.encode(close)
+    #expect(try Self.decodeOne(Data(buffer.prefix(11))) == nil)
+    let first = try RemoteMux.decode(from: &buffer)
+    let second = try RemoteMux.decode(from: &buffer)
+    let third = try RemoteMux.decode(from: &buffer)
+    #expect(first == frame)
+    #expect(second == close)
+    #expect(third == nil)
     #expect(buffer.isEmpty)
   }
 
   @Test
   func malformedFramesAreRejected() {
-    var unknown = Data([9, 0, 0, 0, 1, 0, 0, 0, 0])
-    #expect(throws: RemoteMux.FrameError.unknownType(9)) { try RemoteMux.decode(from: unknown) }
-    var oversized = Data([2, 0, 0, 0, 1, 0, 1, 0, 0])
-    #expect(throws: RemoteMux.FrameError.badLength(type: 2, length: 65536)) {
-      try RemoteMux.decode(from: oversized)
+    #expect(throws: RemoteMux.FrameError.unknownType(9)) {
+      try Self.decodeOne(Data([9, 0, 0, 0, 1, 0, 0, 0, 0]))
     }
-    var openWithPayload = Data([1, 0, 0, 0, 1, 0, 0, 0, 1, 0])
+    #expect(throws: RemoteMux.FrameError.badLength(type: 2, length: 65536)) {
+      try Self.decodeOne(Data([2, 0, 0, 0, 1, 0, 1, 0, 0]))
+    }
     #expect(throws: RemoteMux.FrameError.badLength(type: 1, length: 1)) {
-      try RemoteMux.decode(from: openWithPayload)
+      try Self.decodeOne(Data([1, 0, 0, 0, 1, 0, 0, 0, 1, 0]))
     }
   }
 
