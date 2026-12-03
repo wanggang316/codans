@@ -49,6 +49,7 @@ struct RemoteTierTests {
     .hierarchyCreateWorktree: .interactive,
     .hierarchyRenameWorktree: .interactive,
     .hierarchySetWorktreePinned: .interactive,
+    .hierarchyArchiveWorktree: .interactive,
     .hierarchyCloseTab: .interactive,
     .hierarchyRenameTab: .interactive,
     .hierarchyClosePane: .interactive,

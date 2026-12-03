@@ -97,6 +97,10 @@ final class HierarchyHandlers {
   /// dropped — for `deleteFromDisk`. Returns the client's non-fatal
   /// warning. `nil` makes `deleteFromDisk` unsupported (tests, harness).
   private let worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)?
+  /// The sidebar's Archive flow (`WorktreeArchiveLifecycle`): run scripts
+  /// stopped, the project's archive script run, the worktree hidden. `nil`
+  /// makes `hierarchy.archiveWorktree` unsupported (tests, harness).
+  let worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)?
   /// `git worktree prune` for a repository root, returning how many stale
   /// registrations went away — the sidebar's Prune Worktrees. `nil` makes
   /// `hierarchy.pruneWorktrees` unsupported (tests, harness).
@@ -125,6 +129,7 @@ final class HierarchyHandlers {
     worktreeCreator: (@MainActor @Sendable (CreateWorktreeSpec) async throws -> URL)? = nil,
     defaultBaseRef: @escaping @MainActor (URL) async -> String? = { _ in nil },
     worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)? = nil,
+    worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)? = nil,
     worktreePruner: (@MainActor @Sendable (URL) async throws -> Int)? = nil,
     agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)? = nil,
     worktreeBranches: (@MainActor @Sendable (URL) async -> WorktreeBranches)? = nil
@@ -143,6 +148,7 @@ final class HierarchyHandlers {
     self.worktreeCreator = worktreeCreator
     self.defaultBaseRef = defaultBaseRef
     self.worktreeRemover = worktreeRemover
+    self.worktreeArchiver = worktreeArchiver
     self.worktreePruner = worktreePruner
     self.agentLauncher = agentLauncher
     self.worktreeBranches = worktreeBranches

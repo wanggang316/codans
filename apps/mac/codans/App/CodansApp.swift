@@ -1236,6 +1236,12 @@ final class AppState {
       worktreeRemover: { worktreeID, projectID in
         try await hierarchyClient.removeWorktreeWithGit(worktreeID, projectID)
       },
+      worktreeArchiver: { worktreeID, projectID in
+        try await WorktreeArchiveLifecycle.run(
+          worktreeID: worktreeID, projectID: projectID,
+          script: settingsStore.settings.lifecycleScriptCommand(projectID: projectID, \.archiveScript),
+          client: hierarchyClient)
+      },
       worktreePruner: { repoRoot in
         try await gitWorktreeClient.pruneWorktrees(repoRoot)
       },

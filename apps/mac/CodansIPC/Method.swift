@@ -102,6 +102,7 @@ extension IPC {
     case hierarchyActivateWorktree = "hierarchy.activateWorktree"
     case hierarchyRenameWorktree = "hierarchy.renameWorktree"
     case hierarchySetWorktreePinned = "hierarchy.setWorktreePinned"
+    case hierarchyArchiveWorktree = "hierarchy.archiveWorktree"
     case hierarchyPruneWorktrees = "hierarchy.pruneWorktrees"
     case hierarchyCreateTab = "hierarchy.createTab"
     case hierarchyCloseTab = "hierarchy.closeTab"

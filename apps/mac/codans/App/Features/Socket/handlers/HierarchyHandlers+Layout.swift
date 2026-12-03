@@ -92,6 +92,56 @@ extension HierarchyHandlers {
     }
   }
 
+  public struct ArchiveWorktreeParams: Codable, Sendable {
+    public let id: WorktreeID
+    public let projectID: ProjectID
+  }
+  public struct ArchiveWorktreeResult: Codable, Sendable {
+    public let id: String
+    public let archived: Bool
+  }
+  /// `hierarchy.archiveWorktree` — the sidebar's Archive, with the
+  /// sidebar's refusals: not the main checkout, and not a row a workspace
+  /// owns. It answers when the flow ends, so a slow archive script holds
+  /// the answer. An archived worktree is restored on the Mac; no remote
+  /// method unarchives or deletes.
+  public func archiveWorktree(_ params: JSONValue) async -> RouterOutcome {
+    await Task.yield()
+    guard let req = try? params.decoded(as: ArchiveWorktreeParams.self) else {
+      return .failed(.invalidParams(message: "archiveWorktree requires {id, projectID}", path: nil))
+    }
+    guard let project = manager.catalog.projects.first(where: { $0.id == req.projectID }),
+      let worktree = project.worktrees.first(where: { $0.id == req.id })
+    else {
+      return failure(
+        for: HierarchyError.notFound("Worktree \(req.id)"), fallbackKind: "worktree",
+        fallbackID: req.id.description)
+    }
+    if project.isWorkspace {
+      return .failed(
+        .conflict(reason: "\(worktree.name) is a row of workspace \(project.name); archive it in the workspace"))
+    }
+    guard worktree.path != project.rootPath else {
+      return .failed(.invalidParams(message: "the main checkout cannot be archived", path: ["id"]))
+    }
+    if project.isOnThisMac, let membership = manager.workspaceMembership(forPath: worktree.path) {
+      return .failed(
+        .conflict(
+          reason: "\(worktree.name) is checked out for workspace \(membership.workspaceName); archive it there"))
+    }
+    guard let worktreeArchiver else {
+      return .failed(.unsupported(reason: "archiveWorktree is not available in this build"))
+    }
+    do {
+      if !worktree.archived {
+        try await worktreeArchiver(req.id, req.projectID)
+      }
+      return .unary(try JSONValue.encoded(ArchiveWorktreeResult(id: req.id.description, archived: true)))
+    } catch {
+      return failure(for: error, fallbackKind: "worktree", fallbackID: req.id.description)
+    }
+  }
+
   public struct RenameTabParams: Codable, Sendable {
     public let id: TabID
     public let worktreeID: WorktreeID
