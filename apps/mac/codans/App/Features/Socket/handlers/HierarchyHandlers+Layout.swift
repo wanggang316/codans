@@ -55,6 +55,43 @@ extension HierarchyHandlers {
     }
   }
 
+  public struct SetWorktreePinnedParams: Codable, Sendable {
+    public let id: WorktreeID
+    public let projectID: ProjectID
+    public let pinned: Bool
+  }
+  public struct SetWorktreePinnedResult: Codable, Sendable {
+    public let id: String
+    public let pinned: Bool
+  }
+  /// `hierarchy.setWorktreePinned` — the sidebar's Pin and Unpin. The main
+  /// checkout of a repository always leads its project and has no pin, so
+  /// it is refused, as the sidebar offers no Pin for it.
+  public func setWorktreePinned(_ params: JSONValue) async -> RouterOutcome {
+    await Task.yield()
+    guard let req = try? params.decoded(as: SetWorktreePinnedParams.self) else {
+      return .failed(
+        .invalidParams(message: "setWorktreePinned requires {id, projectID, pinned}", path: nil))
+    }
+    guard let project = manager.catalog.projects.first(where: { $0.id == req.projectID }),
+      let worktree = project.worktrees.first(where: { $0.id == req.id })
+    else {
+      return failure(
+        for: HierarchyError.notFound("Worktree \(req.id)"), fallbackKind: "worktree",
+        fallbackID: req.id.description)
+    }
+    guard project.canPin(worktree) else {
+      return .failed(.invalidParams(message: "the main checkout cannot be pinned", path: ["id"]))
+    }
+    manager.setWorktreePinned(worktreeID: req.id, isPinned: req.pinned)
+    do {
+      return .unary(
+        try JSONValue.encoded(SetWorktreePinnedResult(id: req.id.description, pinned: req.pinned)))
+    } catch {
+      return failure(for: error, fallbackKind: "worktree", fallbackID: req.id.description)
+    }
+  }
+
   public struct RenameTabParams: Codable, Sendable {
     public let id: TabID
     public let worktreeID: WorktreeID

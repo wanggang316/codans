@@ -125,15 +125,15 @@ platform :ios do
 
     if upload
       # The internal group has access to all builds, so a processed build
-      # reaches the testers without a further step.
+      # reaches the testers without a further step. `notify_external_testers`
+      # stays unset: any value makes fastlane write the build's beta details
+      # after processing, and the CI key has no role for that write.
       upload_to_testflight(
         api_key: api_key,
         ipa: ipa,
         app_identifier: BUNDLE_ID,
         app_platform: "ios",
         skip_submission: true,
-        distribute_external: false,
-        notify_external_testers: false,
         wait_processing_timeout_duration: PROCESSING_TIMEOUT_SECONDS
       )
     else
