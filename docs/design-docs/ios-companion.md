@@ -258,6 +258,19 @@ Pane text is deliberately *not* on the event stream: it is large, high-frequency
 | `PaneSummary.isLive` | Whether the pane has a live surface on the Mac (input needs one, D36). Driven by an observable surface revision in `GhosttyRuntime` so a change is pushed, not polled. |
 | `HierarchySummary.activePaneID` | The Mac's focused pane, used as the phone's landing pane when it has no remembered one. |
 
+**Sidebar row fields.** The home list mirrors the Mac sidebar's rows, so the summary carries what those rows show. Like the phase 2 fields they are optional and additive:
+
+| Field | Meaning |
+|---|---|
+| `ProjectSummary.rowWorktreeID` | The worktree a folder Project's own row opens (`Project.rowWorktree`). The phone lists no child row for it. |
+| `ProjectSummary.isWorkspace` | Whether the Project is a Workspace: its icon, the Workspace filter, and no reorder of its rows. |
+| `WorktreeSummary.isMain` | The main checkout of a git Project. The phone orders rows main, pinned, rest, as the sidebar does. |
+| `WorktreeSummary.changes` | Uncommitted `+N −M` from `WorktreeLocalDiffMonitor`; left out when both are zero. |
+| `WorktreeSummary.pullRequest` | Number, state and draft flag of the worktree's Pull Request, from the Git Platform snapshots. |
+| `WorktreeSummary.hasUnread` | Whether the worktree is in the notification roll-up's unread set. |
+
+Project folding, the category filter and the search are state of the phone: the Mac's own sidebar state is not mirrored.
+
 ### Data Storage
 
 - **Mac, `remote-devices.json`** under `AppDirectories.stateDirectory` (only the app writes it; Debug and Release have separate device lists), written through `AtomicFileStore` with `version: 1`: per device `deviceID`, `name`, `permission`, `state` (pending/active), `createdAt`, `lastSeenAt`. Unknown versions are routed aside like every other codans file. `lastSeenAt` writes are throttled (once per connection, not per request).

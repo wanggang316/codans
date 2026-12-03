@@ -1476,7 +1476,10 @@ final class AppState {
             paneTitle: { agentStates?.title(for: $0) },
             activePaneID: Self.currentlyFocusedPane(catalog: catalog, lastFocusedPane: lastFocusedPane),
             liveDirectory: { runtime?.surface(for: $0)?.info.pwd },
-            paneIsLive: runtime.map { runtime in { runtime.surface(for: $0)?.isLive ?? false } }
+            paneIsLive: runtime.map { runtime in { runtime.surface(for: $0)?.isLive ?? false } },
+            changes: { self?.worktreeLocalDiffMonitor.stats[$0] ?? nil },
+            pullRequest: { self?.store?.gitPlatform.snapshots[$0] },
+            hasUnread: { self?.notificationRollup?.current.unreadWorktrees.contains($0) == true }
           )
         },
         agents: { (try? agentHandlers.listStates().agents) ?? [] }
