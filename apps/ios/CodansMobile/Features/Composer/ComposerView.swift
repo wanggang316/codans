@@ -169,7 +169,7 @@ struct ComposerSheet: View {
 
       if isNewWorktree {
         HStack(spacing: 14) {
-          ContextGlyph(symbol: "arrow.triangle.branch")
+          ContextGlyph(asset: "git-branch")
           TextField(store.state.resolvedBranch(now: .now), text: $store.branch)
             .font(.system(size: 17))
             .foregroundStyle(Color.ink)
@@ -197,7 +197,7 @@ struct ComposerSheet: View {
       } else if let branch = worktree?.branch, branch != worktree?.name {
         // Most worktrees are named after their branch; repeating it adds
         // a row that says nothing.
-        ContextRow(symbol: "arrow.triangle.branch", title: branch)
+        ContextRow(asset: "git-branch", title: branch)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -485,15 +485,32 @@ struct ComposerSheet: View {
 }
 
 private struct ContextGlyph: View {
-  let symbol: String
+  var symbol = ""
+  /// One of the Mac's own marks from the asset catalog, in place of a symbol.
+  var asset: String?
   var tint: Color?
 
   var body: some View {
-    Image(systemName: symbol)
-      .font(.system(size: 18, weight: .regular))
+    image
       .foregroundStyle(tint ?? Color.inkSecondary)
       .frame(width: 26)
       .accessibilityHidden(true)
+  }
+
+  @ViewBuilder
+  private var image: some View {
+    if let asset {
+      Image(asset)
+        .renderingMode(.template)
+        .resizable()
+        .scaledToFit()
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 18, weight: .regular))
+        .accessibilityHidden(true)
+    }
   }
 }
 
@@ -515,7 +532,8 @@ private struct OptionSwitch: View {
 }
 
 private struct ContextRow: View {
-  let symbol: String
+  var symbol = ""
+  var asset: String?
   /// A project's own color; nil keeps the row's plain tint.
   var tint: Color?
   let title: String
@@ -523,7 +541,7 @@ private struct ContextRow: View {
 
   var body: some View {
     HStack(spacing: 14) {
-      ContextGlyph(symbol: symbol, tint: tint)
+      ContextGlyph(symbol: symbol, asset: asset, tint: tint)
       Text(title)
         .font(.system(size: 17))
         .foregroundStyle(Color.ink)

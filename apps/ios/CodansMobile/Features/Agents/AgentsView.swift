@@ -107,7 +107,7 @@ private struct AgentRow: View {
             .lineLimit(1)
             .truncationMode(.middle)
           if project?.isRemote == true {
-            Image(systemName: "network")
+            Image(systemName: ProjectMark.remoteSymbol)
               .font(.system(size: 11))
               .foregroundStyle(Color.inkTertiary)
               .accessibilityLabel("Remote")
