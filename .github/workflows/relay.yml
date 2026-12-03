@@ -1,0 +1,136 @@
+# Test apps/relay on every change, and deploy it to relay.codans.dev when the
+# change lands on main.
+#
+# The deploy has the shape of the other projects on the nanops VM (inboxlm,
+# cotask): a release tarball goes to /tmp on the VM and
+# `/opt/codans-relay/bin/activate.sh <tarball> <name>` extracts it, swaps
+# `current` and restarts the unit. It is `make -C apps/relay deploy`, the same
+# command used by hand. Two things go further than those projects, as the
+# nanops-vm rules ask: deploy/healthcheck is checked before the deploy, and
+# activate.sh runs every probe in it afterwards and rolls back to the previous
+# release if one fails. A restart drops every connected Mac and phone for a
+# moment; they reconnect by themselves.
+#
+# Secrets, named as in those projects:
+#   DEPLOY_HOST         the VM's address
+#   DEPLOY_USER         the SSH login user (root)
+#   DEPLOY_SSH_KEY      the VM's deploy key
+#   DEPLOY_PORT         optional, 22 by default
+#   DEPLOY_KNOWN_HOSTS  optional: the VM's known_hosts line(s). When set, the
+#                       job connects to no other host key; without it the key
+#                       seen on first contact is accepted, as in the others.
+# They work as repository secrets. This repository is public and takes
+# branches from many sessions, so they are better kept in the `relay`
+# environment with its deployment branches limited to `main`: no workflow on
+# another branch can then read them. Without them the deploy job fails at its
+# first step and nothing is touched.
+name: relay
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/relay/**"
+      - ".github/workflows/relay.yml"
+  pull_request:
+    paths:
+      - "apps/relay/**"
+      - ".github/workflows/relay.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/relay/go.mod
+          cache-dependency-path: apps/relay/go.sum
+
+      - run: make test
+
+      # The nanops-vm probe gate, also on pull requests.
+      - run: make probes
+
+  deploy:
+    # Never from a pull request, and by hand only from main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: relay
+      url: https://relay.codans.dev/healthz
+    # One deploy at a time, in order; a running one is never cancelled halfway.
+    concurrency:
+      group: deploy-vm
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: apps/relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/relay/go.mod
+          cache-dependency-path: apps/relay/go.sum
+
+      - name: Install the deploy key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "::error::Set the DEPLOY_HOST, DEPLOY_USER and DEPLOY_SSH_KEY secrets to deploy the relay."
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/relay_deploy
+          chmod 600 ~/.ssh/relay_deploy
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+            echo "HOST_KEY_CHECK=yes" >> "$GITHUB_ENV"
+          else
+            echo "HOST_KEY_CHECK=accept-new" >> "$GITHUB_ENV"
+          fi
+
+      - name: Deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+        run: |
+          make deploy \
+            DEPLOY_HOST="$DEPLOY_USER@$DEPLOY_HOST" \
+            DEPLOY_KEY="$HOME/.ssh/relay_deploy" \
+            SSH_OPTS="-o Port=$DEPLOY_PORT -o BatchMode=yes -o StrictHostKeyChecking=$HOST_KEY_CHECK"
+
+      # activate.sh ran the probes from the VM; this checks what clients see
+      # from outside it, through DNS, Caddy and TLS.
+      - name: Check the public endpoint
+        run: |
+          for attempt in $(seq 1 10); do
+            if [ "$(curl -fsS -m 5 https://relay.codans.dev/healthz)" = "ok" ]; then
+              echo "relay.codans.dev is healthy"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::The relay is up on the VM but https://relay.codans.dev/healthz does not answer ok."
+          exit 1
+
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f ~/.ssh/relay_deploy
