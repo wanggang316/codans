@@ -1,3 +1,4 @@
+import CodansCore
 import CodansIPC
 import ComposableArchitecture
 import SwiftUI
@@ -17,11 +18,12 @@ private struct RenameTarget: Equatable {
   let worktreeID: String
 }
 
-/// The Mac's sidebar on the phone: a search field and the Mac's category
-/// filters over projects that fold, each with its worktrees in the Mac's
-/// order and what the Mac's rows say about them (main checkout, pin, Pull
-/// Request, uncommitted lines, unread, agents). Skeleton rows until the
-/// first data arrives, the reconnecting strip on top while not live.
+/// The Mac's sidebar on the phone: the Mac's category filters over projects
+/// that fold, each with its worktrees in the Mac's order and what the Mac's
+/// rows say about them (main checkout, pin, Pull Request, uncommitted lines,
+/// unread, agents). Skeleton rows until the first data arrives. The list
+/// runs to the bottom of the screen; Search, the agents pill and the
+/// connection notice float over it (D78).
 struct HomeList: View {
   let store: StoreOf<AppFeature>
   @Binding var selectedWorktreeID: String?
@@ -33,6 +35,7 @@ struct HomeList: View {
   let newTerminal: (_ projectID: String, _ worktreeID: String) -> Void
 
   @State private var query = ""
+  @State private var isSearchOpen = false
   @State private var filter = HomeFilter.all
   @AppStorage("home.collapsedProjects") private var collapsed = CollapsedProjects()
   /// The worktree whose label is being edited, and the text so far.
@@ -48,24 +51,9 @@ struct HomeList: View {
     let projects = store.browser.projects
     let sections = HomeOutline.sections(projects: projects, filter: filter, query: query)
     List(selection: $selectedWorktreeID) {
-      // A row, not a top inset: an inset sits under the bar's scroll-edge
-      // effect and is hard to read there. Beside a detail column the strip
-      // sits over the detail instead, so it shows once.
-      if !showsSelection, health.isPaired, !health.isLive, store.browser.hierarchy != nil {
-        ConnectionBanner(
-          health: health,
-          retry: { store.send(.connection(.connectTapped)) },
-          pairAgain: actions.openPairing
-        )
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-        .homeRow()
-      }
       if store.browser.hierarchy == nil {
         skeleton
       } else if !projects.isEmpty {
-        HomeSearchField(query: $query)
-          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-          .homeRow()
         let offered = HomeOutline.offeredFilters(projects: projects, selected: filter)
         if offered.count > 1 {
           HomeFilterBar(filters: offered, selection: $filter)
@@ -80,8 +68,33 @@ struct HomeList: View {
     .listStyle(.plain)
     .scrollContentBackground(.hidden)
     .scrollDismissesKeyboard(.immediately)
-    // The last row rests clear of the fade above the agents pill.
-    .contentMargins(.bottom, Theme.Space.lg, for: .scrollContent)
+    // No background: rows scroll on under the floating controls, and the
+    // inset lets the last row come to rest above them.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if store.browser.hierarchy != nil {
+        HomeBottomBar(
+          query: $query,
+          isSearchOpen: $isSearchOpen,
+          offersSearch: !projects.isEmpty,
+          agents: .init(
+            working: store.agents.workingCount, blocked: store.agents.needsInputCount,
+            total: store.agents.entries.count),
+          openAgents: actions.openAgents
+        )
+      }
+    }
+    // Floating, so a connection that comes and goes does not move the rows.
+    // Beside a detail column the notice sits over the detail instead, so it
+    // shows once.
+    .overlay(alignment: .top) {
+      if !showsSelection, store.browser.hierarchy != nil {
+        ConnectionFloatingNotice(
+          health: health,
+          retry: { store.send(.connection(.connectTapped)) },
+          pairAgain: actions.openPairing
+        )
+      }
+    }
     .alert("Rename Worktree", isPresented: isRenaming, presenting: renaming) { target in
       TextField("Name", text: $newName)
         .textInputAutocapitalization(.never)
@@ -302,37 +315,106 @@ struct HomeRowAccessories: Equatable {
 
 // MARK: - Search and filters
 
-private struct HomeSearchField: View {
+/// The controls that float over the bottom of the home list: Search at the
+/// leading edge and the agents pill in the middle. Search opens into a field
+/// in their place, which the keyboard lifts with it.
+private struct HomeBottomBar: View {
   @Binding var query: String
+  @Binding var isSearchOpen: Bool
+  let offersSearch: Bool
+  let agents: AgentsPill.Counts
+  let openAgents: () -> Void
+
+  @FocusState private var isFocused: Bool
 
   var body: some View {
-    HStack(spacing: Theme.Space.xs) {
-      Image(systemName: "magnifyingglass")
-        .font(.system(size: 16, weight: .medium))
-        .foregroundStyle(Color.inkSecondary)
-        .accessibilityHidden(true)
-      TextField("Search", text: $query)
-        .font(.system(size: 17))
-        .foregroundStyle(Color.ink)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .submitLabel(.search)
-        .accessibilityIdentifier("home-search")
-      if !query.isEmpty {
-        Button {
-          query = ""
-        } label: {
-          Image(systemName: "xmark.circle.fill")
-            .font(.system(size: 16))
-            .foregroundStyle(Color.inkTertiary)
+    ZStack {
+      if isSearchOpen {
+        searchField
+          .transition(.opacity)
+      } else {
+        AgentsPill(counts: agents, action: openAgents)
+        if offersSearch {
+          searchButton
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear Search")
       }
     }
-    .padding(.horizontal, Theme.Space.sm)
-    .frame(height: 40)
-    .background(Color.surfaceElevated, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+    .padding(.horizontal, 16)
+    .padding(.vertical, Theme.Space.xs)
+    .frame(maxWidth: .infinity)
+    .themeAnimation(isSearchOpen)
+    .onChange(of: offersSearch) { _, offers in
+      if !offers { close() }
+    }
+  }
+
+  private var searchButton: some View {
+    Button {
+      isSearchOpen = true
+    } label: {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(Color.ink)
+        .frame(width: 44, height: 44)
+        .contentShape(.circle)
+    }
+    .buttonStyle(.plain)
+    .glassEffect(.regular.interactive(), in: .circle)
+    .accessibilityLabel("Search")
+    .accessibilityIdentifier("home-search-button")
+  }
+
+  private var searchField: some View {
+    HStack(spacing: Theme.Space.xs) {
+      HStack(spacing: Theme.Space.xs) {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 16, weight: .medium))
+          .foregroundStyle(Color.inkSecondary)
+          .accessibilityHidden(true)
+        TextField("Search", text: $query)
+          .font(.system(size: 17))
+          .foregroundStyle(Color.ink)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.search)
+          .focused($isFocused)
+          .accessibilityIdentifier("home-search")
+        if !query.isEmpty {
+          Button {
+            query = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .font(.system(size: 16))
+              .foregroundStyle(Color.inkTertiary)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Clear Search")
+        }
+      }
+      .padding(.horizontal, 14)
+      .frame(height: 44)
+      .glassEffect(.regular, in: .capsule)
+      Button(action: close) {
+        Image(systemName: "xmark")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(Color.ink)
+          .frame(width: 44, height: 44)
+          .contentShape(.circle)
+      }
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: .circle)
+      .accessibilityLabel("Close Search")
+      .accessibilityIdentifier("home-search-close")
+    }
+    .onAppear { isFocused = true }
+  }
+
+  /// Closing also drops the query: no hidden filter stays on the list.
+  private func close() {
+    query = ""
+    isFocused = false
+    isSearchOpen = false
   }
 }
 
@@ -421,7 +503,7 @@ private struct ProjectHeaderRow: View {
     HStack(spacing: Theme.Space.sm) {
       Image(systemName: symbol)
         .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
+        .foregroundStyle(tint)
         .frame(width: HomeMetrics.glyphWidth)
         .accessibilityHidden(true)
       Text(project.name)
@@ -447,9 +529,17 @@ private struct ProjectHeaderRow: View {
     .contentShape(.rect)
   }
 
+  /// The Mac's icon for the project when it is a symbol this system has,
+  /// else the glyph for the kind of project.
   private var symbol: String {
+    if let name = project.iconSymbol, UIImage(systemName: name) != nil { return name }
     if project.isWorkspace == true { return "square.stack.3d.up" }
     return project.isRemote ? "network" : "folder"
+  }
+
+  /// The project's color on the Mac, which tints its icon there too.
+  private var tint: Color {
+    project.colorHex.flatMap(ProjectColor.parseHex) ?? Color.ink
   }
 }
 
@@ -607,20 +697,5 @@ extension IPC.PullRequestSummary {
     case "closed": return "Closed pull request"
     default: return "Open pull request"
     }
-  }
-}
-
-/// Behind the agents pill: the page's own colour, fading in just above
-/// the pill. The pill is glass, so rows scrolling under it would otherwise
-/// show through and tangle with its label.
-struct HomeBottomScrim: View {
-  var body: some View {
-    VStack(spacing: 0) {
-      LinearGradient(colors: [Color.surface.opacity(0), Color.surface], startPoint: .top, endPoint: .bottom)
-        .frame(height: Theme.Space.lg)
-      Color.surface
-    }
-    .ignoresSafeArea(edges: .bottom)
-    .allowsHitTesting(false)
   }
 }

@@ -69,18 +69,6 @@ struct WorkspaceView: View {
           }
         }
       }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        if store.browser.hierarchy != nil {
-          AgentsPill(
-            working: store.agents.workingCount, blocked: store.agents.needsInputCount, action: actions.openAgents
-          )
-          .padding(.top, Theme.Space.xs)
-          .padding(.bottom, Theme.Space.xs)
-          .frame(maxWidth: .infinity)
-          // Starts above the pill so the fade is over before the glass.
-          .background { HomeBottomScrim().padding(.top, -Theme.Space.lg) }
-        }
-      }
       .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
     } detail: {
       detail
@@ -337,21 +325,45 @@ struct HomeTitleMenu: View {
 }
 
 /// Agents as a small capsule floating over the bottom of the home list:
-/// how many work and how many wait, and a tap opens the agents list.
+/// how many work and how many wait, or how many there are when none is
+/// active. A tap opens the agents list, with a light tap of its own.
 struct AgentsPill: View {
-  let working: Int
-  let blocked: Int
+  struct Counts: Equatable {
+    var working: Int
+    var blocked: Int
+    /// Every agent the Mac reports, idle ones included.
+    var total: Int
+
+    /// What the pill says when no agent works or waits.
+    var quietTitle: String {
+      switch total {
+      case 0: return "No agents"
+      case 1: return "1 agent"
+      default: return "\(total) agents"
+      }
+    }
+  }
+
+  let counts: Counts
   let action: () -> Void
 
+  @State private var taps = 0
+
+  private var working: Int { counts.working }
+  private var blocked: Int { counts.blocked }
+
   var body: some View {
-    Button(action: action) {
+    Button {
+      taps += 1
+      action()
+    } label: {
       HStack(spacing: Theme.Space.xs) {
         if working == 0, blocked == 0 {
           Image(systemName: "sparkles")
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Color.inkSecondary)
             .accessibilityHidden(true)
-          Text("No active agents")
+          Text(counts.quietTitle)
             .foregroundStyle(Color.inkSecondary)
         }
         if working > 0 {
@@ -371,10 +383,11 @@ struct AgentsPill: View {
     }
     .buttonStyle(.plain)
     .glassEffect(.regular.interactive(), in: .capsule)
+    .sensoryFeedback(.impact(weight: .light), trigger: taps)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Agents")
     .accessibilityValue(
-      working == 0 && blocked == 0 ? "None active" : "\(working) working, \(blocked) blocked"
+      working == 0 && blocked == 0 ? "\(counts.quietTitle), none active" : "\(working) working, \(blocked) blocked"
     )
     .accessibilityAddTraits(.isButton)
     .accessibilityIdentifier("open-agents")

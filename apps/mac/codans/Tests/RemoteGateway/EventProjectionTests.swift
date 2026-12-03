@@ -103,6 +103,22 @@ struct EventProjectionTests {
   }
 
   @Test
+  func projectCarriesItsSymbolAndColor() throws {
+    let project = try rowSummary(
+      Project(name: "repo", rootPath: "/repo", color: .red, icon: .symbol("hammer")))
+    #expect(project.iconSymbol == "hammer")
+    #expect(project.colorHex == "#DF6055")
+  }
+
+  @Test
+  func customArtworkAndNoColorSendNothing() throws {
+    let project = try rowSummary(
+      Project(name: "repo", rootPath: "/repo", icon: .custom(fileName: "A1.svg")))
+    #expect(project.iconSymbol == nil)
+    #expect(project.colorHex == nil)
+  }
+
+  @Test
   func folderProjectRowStandsForItsWorktree() throws {
     let root = Worktree(name: "notes", path: "/notes")
     let project = try rowSummary(Project(name: "notes", rootPath: "/notes", worktrees: [root]))

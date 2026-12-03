@@ -113,4 +113,12 @@ struct HomeOutlineTests {
     #expect(!collapsed.contains("A"))
     #expect(CollapsedProjects(rawValue: "")?.ids.isEmpty == true)
   }
+
+  @MainActor
+  @Test
+  func quietAgentsPillCountsEveryAgent() {
+    #expect(AgentsPill.Counts(working: 0, blocked: 0, total: 0).quietTitle == "No agents")
+    #expect(AgentsPill.Counts(working: 0, blocked: 0, total: 1).quietTitle == "1 agent")
+    #expect(AgentsPill.Counts(working: 0, blocked: 0, total: 3).quietTitle == "3 agents")
+  }
 }
