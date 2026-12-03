@@ -49,7 +49,8 @@ struct TerminalComposeCard: View {
       HStack(alignment: .bottom, spacing: 10) {
         TextField(agentName.map { "Message \($0)" } ?? "Message to the pane", text: $draft, axis: .vertical)
           .lineLimit(1...6)
-          .font(.system(.body, design: .monospaced))
+          // A message to an agent is prose; a line for a shell is a command.
+          .font(.system(.body, design: agentName == nil ? .monospaced : .default))
           .textInputAutocapitalization(.sentences)
           .focused($isFocused)
           .padding(.horizontal, 12)
