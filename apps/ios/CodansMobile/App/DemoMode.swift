@@ -204,7 +204,7 @@ enum DemoMode {
         sendInput: { _, _ in },
         sendKey: { _, _ in },
         listProfiles: { DemoFixtures.profiles },
-        createWorktree: { _, _ in DemoFixtures.worktreeID },
+        createWorktree: { _, _, _ in DemoFixtures.worktreeID },
         launchAgent: { _, _, _, _ in nil },
         attachStream: { paneID, _, _ in
           AsyncThrowingStream { continuation in

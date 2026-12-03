@@ -60,18 +60,25 @@ struct WorkspaceView: View {
         ToolbarItem(placement: .principal) {
           HomeTitleMenu(store: store, actions: actions)
         }
-        ToolbarItem(placement: .primaryAction) {
-          AgentsToolbarButton(needsInput: store.agents.needsInputCount, action: actions.openAgents)
+        // The last session's permission: the button stays through a
+        // reconnect (its Send waits for live) instead of flickering away.
+        if canCompose, store.browser.hierarchy != nil {
+          ToolbarItem(placement: .primaryAction) {
+            Button("New Agent", systemImage: "square.and.pencil") { isComposerOpen = true }
+              .accessibilityIdentifier("new-agent")
+          }
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        // The last session's permission: the pill stays through a
-        // reconnect (its Send waits for live) instead of flickering away.
-        if canCompose, store.browser.hierarchy != nil {
-          ComposerPill(profile: store.composer.profile) { isComposerOpen = true }
-            .padding(.top, Theme.Space.xs)
-            // Starts above the pill so the fade is over before the glass.
-            .background { HomeBottomScrim().padding(.top, -Theme.Space.lg) }
+        if store.browser.hierarchy != nil {
+          AgentsPill(
+            working: store.agents.workingCount, blocked: store.agents.needsInputCount, action: actions.openAgents
+          )
+          .padding(.top, Theme.Space.xs)
+          .padding(.bottom, Theme.Space.xs)
+          .frame(maxWidth: .infinity)
+          // Starts above the pill so the fade is over before the glass.
+          .background { HomeBottomScrim().padding(.top, -Theme.Space.lg) }
         }
       }
       .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
@@ -90,7 +97,7 @@ struct WorkspaceView: View {
           }
         }
     }
-    .composerPresentation(isPresented: $isComposerOpen, compact: sizeClass != .regular) {
+    .composerPresentation(isPresented: $isComposerOpen) {
       ComposerSheet(
         store: store.scope(state: \.composer, action: \.composer),
         projects: store.browser.projects,
@@ -326,30 +333,55 @@ struct HomeTitleMenu: View {
   }
 }
 
-/// Agents as a toolbar icon; an amber count sits on it while agents wait
-/// for input.
-struct AgentsToolbarButton: View {
-  let needsInput: Int
+/// Agents as a small capsule floating over the bottom of the home list:
+/// how many work and how many wait, and a tap opens the agents list.
+struct AgentsPill: View {
+  let working: Int
+  let blocked: Int
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      Image(systemName: "sparkles")
-        .overlay(alignment: .topTrailing) {
-          if needsInput > 0 {
-            Text("\(needsInput)")
-              .font(.system(size: 10, weight: .bold).monospacedDigit())
-              .foregroundStyle(.white)
-              .padding(.horizontal, 4)
-              .frame(minWidth: 15, minHeight: 15)
-              .background(Color.needsInput, in: .capsule)
-              .offset(x: 9, y: -7)
-          }
+      HStack(spacing: Theme.Space.xs) {
+        if working == 0, blocked == 0 {
+          Image(systemName: "sparkles")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.inkSecondary)
+            .accessibilityHidden(true)
+          Text("No active agents")
+            .foregroundStyle(Color.inkSecondary)
         }
+        if working > 0 {
+          count(working, "working", color: .working, pulses: true)
+        }
+        if working > 0, blocked > 0 {
+          Text("·").foregroundStyle(Color.inkTertiary)
+        }
+        if blocked > 0 {
+          count(blocked, "blocked", color: .needsInput, pulses: false)
+        }
+      }
+      .font(.system(size: 13, weight: .medium).monospacedDigit())
+      .padding(.horizontal, 14)
+      .frame(height: 36)
+      .contentShape(.capsule)
     }
+    .buttonStyle(.plain)
+    .glassEffect(.regular.interactive(), in: .capsule)
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel("Agents")
-    .accessibilityValue(needsInput > 0 ? "\(needsInput) need input" : "")
+    .accessibilityValue(
+      working == 0 && blocked == 0 ? "None active" : "\(working) working, \(blocked) blocked"
+    )
+    .accessibilityAddTraits(.isButton)
     .accessibilityIdentifier("open-agents")
+  }
+
+  private func count(_ value: Int, _ word: String, color: Color, pulses: Bool) -> some View {
+    HStack(spacing: 5) {
+      StatusDot(color: color, pulses: pulses, size: 6)
+      Text("\(value) \(word)").foregroundStyle(Color.ink)
+    }
   }
 }
 
@@ -395,27 +427,14 @@ private struct LiveTerminalUnavailableNotice: View {
 }
 
 extension View {
-  /// Full screen on a phone, like a page of its own; a sheet in regular
-  /// width, where a full-screen card would be a wall of white.
+  /// The New Agent page, presented as a sheet over the workspace.
   func composerPresentation<Content: View>(
-    isPresented: Binding<Bool>, compact: Bool, @ViewBuilder content: @escaping () -> Content
+    isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
   ) -> some View {
-    modifier(ComposerPresentation(isPresented: isPresented, compact: compact, sheet: content))
-  }
-}
-
-private struct ComposerPresentation<Sheet: View>: ViewModifier {
-  @Binding var isPresented: Bool
-  let compact: Bool
-  @ViewBuilder let sheet: () -> Sheet
-
-  func body(content: Content) -> some View {
-    if compact {
-      content.fullScreenCover(isPresented: $isPresented, content: sheet)
-    } else {
-      content.sheet(isPresented: $isPresented) {
-        sheet().presentationSizing(.form)
-      }
+    sheet(isPresented: isPresented) {
+      content()
+        .presentationSizing(.form)
+        .presentationDragIndicator(.hidden)
     }
   }
 }

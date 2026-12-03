@@ -18,6 +18,11 @@ struct ComposerFeature {
     var prompt = ""
     /// Branch for `.newWorktree`; empty means "derive from the prompt".
     var branch = ""
+    /// What a new worktree's branch starts from; empty means the Mac's
+    /// default (the repository's default remote branch, else `HEAD`).
+    var baseRef = ""
+    /// Whether the new worktree's options show under the branch name.
+    var showsWorktreeOptions = false
     var isSending = false
     var errorMessage: String?
     /// Where the last launch landed, for the scene that sent it to
@@ -65,7 +70,7 @@ struct ComposerFeature {
   /// Where a send lands: an existing worktree, or one to create first.
   private enum Destination: Sendable {
     case existing(worktreeID: String)
-    case create(projectID: String, branch: String)
+    case create(projectID: String, branch: String, baseRef: String?)
   }
 
   struct Launch: Equatable {
@@ -143,7 +148,9 @@ struct ComposerFeature {
         case .worktree(_, let id):
           destination = .existing(worktreeID: id)
         case .newWorktree(let projectID):
-          destination = .create(projectID: projectID, branch: state.resolvedBranch(now: now))
+          let baseRef = state.baseRef.trimmingCharacters(in: .whitespacesAndNewlines)
+          destination = .create(
+            projectID: projectID, branch: state.resolvedBranch(now: now), baseRef: baseRef.isEmpty ? nil : baseRef)
         }
         let remote = remoteClient
         return .run { send in
@@ -151,8 +158,8 @@ struct ComposerFeature {
           switch destination {
           case .existing(let id):
             worktreeID = id
-          case .create(let projectID, let branch):
-            worktreeID = try await remote.createWorktree(projectID, branch)
+          case .create(let projectID, let branch, let baseRef):
+            worktreeID = try await remote.createWorktree(projectID, branch, baseRef)
             await send(.worktreeCreated(projectID: projectID, worktreeID: worktreeID))
           }
           let paneID = try await remote.launchAgent(target.projectID, worktreeID, profile.id.uuidString, prompt)
@@ -168,6 +175,7 @@ struct ComposerFeature {
         if state.target == .newWorktree(projectID: projectID) {
           state.target = .worktree(projectID: projectID, worktreeID: worktreeID)
           state.branch = ""
+          state.baseRef = ""
         }
         return .none
 
@@ -175,6 +183,7 @@ struct ComposerFeature {
         state.isSending = false
         state.prompt = ""
         state.branch = ""
+        state.baseRef = ""
         state.lastLaunch = launch
         return .none
 

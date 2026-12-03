@@ -2,47 +2,10 @@ import CodansIPC
 import ComposableArchitecture
 import SwiftUI
 
-/// The floating "Ask <agent>" capsule at the bottom of the home list. A tap
-/// opens the full composer.
-struct ComposerPill: View {
-  let profile: IPC.AgentProfileSummary?
-  let open: () -> Void
-
-  var body: some View {
-    Button(action: open) {
-      HStack(spacing: Theme.Space.sm) {
-        Image(systemName: "plus")
-          .font(.system(size: 19, weight: .regular))
-          .foregroundStyle(Color.ink)
-          .frame(width: 24)
-        Text(profile.map { "Ask \($0.agentName)" } ?? "Ask an agent")
-          .font(.system(size: 17))
-          .foregroundStyle(Color.inkSecondary)
-          .lineLimit(1)
-        Spacer(minLength: Theme.Space.xs)
-        Image(systemName: "arrow.up")
-          .font(.system(size: 16, weight: .semibold))
-          .foregroundStyle(Color.onInk)
-          .frame(width: 38, height: 38)
-          .background(Color.ink, in: .circle)
-      }
-      .padding(.leading, 18)
-      .padding(.trailing, 7)
-      .frame(height: 52)
-      .contentShape(.capsule)
-    }
-    .buttonStyle(.plain)
-    .glassEffect(.regular.interactive(), in: .capsule)
-    .padding(.horizontal, Theme.Space.md)
-    .padding(.bottom, Theme.Space.xs)
-    .accessibilityLabel(profile.map { "Ask \($0.agentName)" } ?? "Ask an agent")
-    .accessibilityIdentifier("composer-pill")
-  }
-}
-
-/// The full composer: where the agent will start (Mac, project, a new or
-/// existing worktree, branch, agent profile) as a column of quiet context
-/// rows, each a menu, over the message card with its ink send button.
+/// The New Agent page, laid out as the Mac's New Agent dialog: where the
+/// agent will start (Mac, project, a new or existing worktree, the new
+/// branch and what it starts from) as a column of quiet rows, each a menu,
+/// then the message card with the agent menu beside its ink send button.
 struct ComposerSheet: View {
   @Bindable var store: StoreOf<ComposerFeature>
   let projects: [IPC.ProjectSummary]
@@ -54,12 +17,38 @@ struct ComposerSheet: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      header
+        .padding(.horizontal, Theme.Space.md)
+        .padding(.top, Theme.Space.sm)
+
+      ScrollView {
+        context
+          .padding(.horizontal, Theme.Space.lg)
+          .padding(.top, Theme.Space.sm)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .scrollDismissesKeyboard(.interactively)
+
+      card
+        .padding(.horizontal, Theme.Space.sm)
+        .padding(.bottom, Theme.Space.xs)
+    }
+    .background(Color.surface)
+    .onAppear { isFocused = true }
+  }
+
+  private var header: some View {
+    ZStack {
+      Text("New Agent")
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(Color.ink)
+        .accessibilityAddTraits(.isHeader)
       HStack {
         Button {
           dismiss()
         } label: {
-          Image(systemName: "chevron.down")
-            .font(.system(size: 17, weight: .semibold))
+          Image(systemName: "xmark")
+            .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Color.ink)
             .frame(width: 44, height: 44)
         }
@@ -68,22 +57,24 @@ struct ComposerSheet: View {
         .accessibilityLabel("Close")
         .accessibilityIdentifier("composer-close")
         Spacer()
+        if isNewWorktree {
+          Button {
+            $store.showsWorktreeOptions.wrappedValue.toggle()
+          } label: {
+            Image(systemName: "switch.2")
+              .font(.system(size: 16, weight: .medium))
+              .foregroundStyle(store.showsWorktreeOptions ? Color.onInk : Color.ink)
+              .frame(width: 44, height: 44)
+              .background(store.showsWorktreeOptions ? Color.ink : Color.clear, in: .circle)
+          }
+          .buttonStyle(.plain)
+          .glassEffect(.regular.interactive(), in: .circle)
+          .accessibilityLabel("Worktree Options")
+          .accessibilityAddTraits(store.showsWorktreeOptions ? .isSelected : [])
+          .accessibilityIdentifier("composer-worktree-options")
+        }
       }
-      .padding(.horizontal, Theme.Space.md)
-      .padding(.top, Theme.Space.xs)
-
-      Spacer(minLength: Theme.Space.md)
-
-      context
-        .padding(.horizontal, Theme.Space.lg)
-        .padding(.bottom, Theme.Space.md)
-
-      card
-        .padding(.horizontal, Theme.Space.sm)
-        .padding(.bottom, Theme.Space.xs)
     }
-    .background(Color.surface)
-    .onAppear { isFocused = true }
   }
 
   // MARK: - Context rows
@@ -153,29 +144,27 @@ struct ComposerSheet: View {
             .accessibilityIdentifier("composer-branch")
         }
         .frame(minHeight: 48)
+        if store.showsWorktreeOptions {
+          HStack(spacing: 14) {
+            ContextGlyph(symbol: "arrow.turn.down.right")
+            Text("Base")
+              .font(.system(size: 17))
+              .foregroundStyle(Color.inkSecondary)
+            TextField("Default branch", text: $store.baseRef)
+              .font(.system(size: 17))
+              .foregroundStyle(Color.ink)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .accessibilityLabel("Base ref")
+              .accessibilityIdentifier("composer-base-ref")
+          }
+          .frame(minHeight: 48)
+        }
       } else if let branch = worktree?.branch, branch != worktree?.name {
         // Most worktrees are named after their branch; repeating it adds
         // a row that says nothing.
         ContextRow(symbol: "arrow.triangle.branch", title: branch)
       }
-
-      Menu {
-        ForEach(store.profiles, id: \.id) { profile in
-          Button {
-            store.send(.profileSelected(profile.id))
-          } label: {
-            if profile.id == store.profile?.id {
-              Label(profile.name, systemImage: "checkmark")
-            } else {
-              Text(profile.name)
-            }
-          }
-        }
-      } label: {
-        ContextRow(symbol: "sparkles", title: store.profile?.name ?? "No agent profiles", isMenu: true)
-      }
-      .disabled(store.profiles.isEmpty)
-      .accessibilityIdentifier("composer-profile")
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -212,27 +201,7 @@ struct ComposerSheet: View {
           .foregroundStyle(Color.inkSecondary)
       }
       HStack(spacing: Theme.Space.sm) {
-        Menu {
-          ForEach(projects, id: \.id) { project in
-            Section(project.name) {
-              ForEach(project.worktrees, id: \.id) { worktree in
-                Button(worktree.name) {
-                  store.send(.targetSelected(.worktree(projectID: project.id, worktreeID: worktree.id)))
-                }
-              }
-              Button("New Worktree", systemImage: "plus") {
-                store.send(.targetSelected(.newWorktree(projectID: project.id)))
-              }
-            }
-          }
-        } label: {
-          Image(systemName: "plus")
-            .font(.system(size: 20, weight: .regular))
-            .foregroundStyle(Color.ink)
-            .frame(width: 36, height: 36)
-            .contentShape(.rect)
-        }
-        .accessibilityLabel("Choose Worktree")
+        agentMenu
         Spacer(minLength: Theme.Space.xs)
         PrimaryCircleButton(isEnabled: store.canSend, isBusy: store.isSending, size: 40, action: send)
           .accessibilityLabel("Start Agent")
@@ -247,6 +216,42 @@ struct ComposerSheet: View {
       RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous).strokeBorder(Color.hairline)
     }
     .shadow(color: .black.opacity(0.06), radius: 16, y: 4)
+  }
+
+  /// The agent, beside Send as in the Mac's dialog.
+  private var agentMenu: some View {
+    Menu {
+      ForEach(store.profiles, id: \.id) { profile in
+        Button {
+          store.send(.profileSelected(profile.id))
+        } label: {
+          if profile.id == store.profile?.id {
+            Label(profile.name, systemImage: "checkmark")
+          } else {
+            Text(profile.name)
+          }
+        }
+      }
+    } label: {
+      HStack(spacing: 6) {
+        Image(systemName: "sparkles")
+          .font(.system(size: 15, weight: .regular))
+          .accessibilityHidden(true)
+        Text(store.profile?.name ?? "No agent profiles")
+          .font(.system(size: 15, weight: .medium))
+          .lineLimit(1)
+        Image(systemName: "chevron.up.chevron.down")
+          .font(.system(size: 10, weight: .medium))
+          .foregroundStyle(Color.inkTertiary)
+          .accessibilityHidden(true)
+      }
+      .foregroundStyle(Color.ink)
+      .frame(height: 36)
+      .contentShape(.rect)
+    }
+    .disabled(store.profiles.isEmpty)
+    .accessibilityLabel("Agent")
+    .accessibilityIdentifier("composer-profile")
   }
 
   private func send() {

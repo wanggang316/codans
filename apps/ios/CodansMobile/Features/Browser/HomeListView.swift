@@ -71,7 +71,7 @@ struct HomeList: View {
     .listStyle(.plain)
     .scrollContentBackground(.hidden)
     .scrollDismissesKeyboard(.immediately)
-    // The last row rests clear of the fade above the composer pill.
+    // The last row rests clear of the fade above the agents pill.
     .contentMargins(.bottom, Theme.Space.lg, for: .scrollContent)
     .background(Color.surface)
     .overlay {
@@ -560,7 +560,7 @@ extension IPC.PullRequestSummary {
   }
 }
 
-/// Behind the composer pill: the page's own colour, fading in just above
+/// Behind the agents pill: the page's own colour, fading in just above
 /// the pill. The pill is glass, so rows scrolling under it would otherwise
 /// show through and tangle with its label.
 struct HomeBottomScrim: View {

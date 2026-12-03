@@ -304,7 +304,7 @@ final class RemoteEndToEndUITests: XCTestCase {
     _ = try openWorkspace(app)
     shot("1-home")
 
-    let pill = app.descendants(matching: .any)["composer-pill"].firstMatch
+    let pill = app.descendants(matching: .any)["new-agent"].firstMatch
     XCTAssertTrue(pill.waitForExistence(timeout: 10), "no composer for an interactive device")
     pill.tap()
     let field = app.descendants(matching: .any)["composer-prompt"].firstMatch

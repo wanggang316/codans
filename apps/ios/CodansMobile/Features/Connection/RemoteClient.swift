@@ -86,7 +86,7 @@ nonisolated struct RemoteClient: Sendable {
   var listProfiles: @Sendable () async throws -> [IPC.AgentProfileSummary]
   /// `hierarchy.createWorktree` with only a branch name (the Mac picks the
   /// path); returns the new worktree's ID.
-  var createWorktree: @Sendable (_ projectID: String, _ branch: String) async throws -> String
+  var createWorktree: @Sendable (_ projectID: String, _ branch: String, _ baseRef: String?) async throws -> String
   /// `agent.launch` in the background with `prompt` as the agent's first
   /// message; returns the new pane's ID when the Mac created one.
   var launchAgent:
@@ -163,7 +163,7 @@ nonisolated extension RemoteClient: DependencyKey {
       sendInput: { try await sessions.sendInput($0, text: $1) },
       sendKey: { try await sessions.sendKey($0, key: $1) },
       listProfiles: { try await retryingOnce { try await sessions.listProfiles() } },
-      createWorktree: { try await sessions.createWorktree(projectID: $0, branch: $1) },
+      createWorktree: { try await sessions.createWorktree(projectID: $0, branch: $1, baseRef: $2) },
       launchAgent: { try await sessions.launchAgent(projectID: $0, worktreeID: $1, profile: $2, prompt: $3) },
       attachStream: { try await sessions.attachStream($0, seat: $1, claim: $2) },
       setSeatSize: { try await sessions.setSeatSize($0, size: $1) },
@@ -539,8 +539,9 @@ private actor LiveRemoteSessions {
     }
   }
 
-  func createWorktree(projectID: String, branch: String) async throws -> String {
-    let params = CreateWorktreeParams(projectID: ProjectID(raw: try Self.uuid(projectID)), name: branch, branch: branch)
+  func createWorktree(projectID: String, branch: String, baseRef: String?) async throws -> String {
+    let params = CreateWorktreeParams(
+      projectID: ProjectID(raw: try Self.uuid(projectID)), name: branch, branch: branch, baseRef: baseRef)
     return try await withControl { control in
       try await control.call(.hierarchyCreateWorktree, params: params, as: CreateWorktreeResult.self)
     }.id.raw.uuidString
@@ -569,6 +570,8 @@ private actor LiveRemoteSessions {
     let projectID: ProjectID
     let name: String
     let branch: String
+    /// What a new branch starts from; nil leaves the Mac's default.
+    let baseRef: String?
   }
 
   private struct CreateWorktreeResult: Decodable, Sendable {

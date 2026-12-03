@@ -75,8 +75,8 @@ struct ComposerFeatureTests {
       ComposerFeature()
     } withDependencies: {
       $0.date.now = Date(timeIntervalSince1970: 0)
-      $0.remoteClient.createWorktree = { project, branch in
-        created.withValue { $0.append("\(project):\(branch)") }
+      $0.remoteClient.createWorktree = { project, branch, baseRef in
+        created.withValue { $0.append("\(project):\(branch):\(baseRef ?? "default")") }
         return "NEW"
       }
       $0.remoteClient.launchAgent = { _, worktree, _, _ in
@@ -96,7 +96,35 @@ struct ComposerFeatureTests {
       $0.prompt = ""
       $0.lastLaunch = ComposerFeature.Launch(worktreeID: "NEW", paneID: nil)
     }
-    #expect(created.value == ["P:agent/add-dark-mode-to"])
+    #expect(created.value == ["P:agent/add-dark-mode-to:default"])
+  }
+
+  @Test
+  func aTypedBaseRefIsWhatTheNewBranchStartsFrom() async {
+    let created = LockIsolated<[String?]>([])
+    var initial = ComposerFeature.State()
+    initial.isConnectionLive = true
+    initial.profiles = [Fixtures.profile("Claude")]
+    initial.target = .newWorktree(projectID: "P")
+    initial.branch = "feature/x"
+    initial.baseRef = " origin/release "
+    let store = TestStore(initialState: initial) {
+      ComposerFeature()
+    } withDependencies: {
+      $0.date.now = Date(timeIntervalSince1970: 0)
+      $0.remoteClient.createWorktree = { _, _, baseRef in
+        created.withValue { $0.append(baseRef) }
+        return "NEW"
+      }
+      $0.remoteClient.launchAgent = { _, _, _, _ in nil }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.sendTapped)
+    await store.receive(\.launched) {
+      $0.baseRef = ""
+    }
+    #expect(created.value == ["origin/release"])
   }
 
   /// The worktree exists once the Mac created it; retrying after a failed
@@ -116,7 +144,7 @@ struct ComposerFeatureTests {
       ComposerFeature()
     } withDependencies: {
       $0.date.now = Date(timeIntervalSince1970: 0)
-      $0.remoteClient.createWorktree = { _, _ in
+      $0.remoteClient.createWorktree = { _, _, _ in
         created.withValue { $0 += 1 }
         return "NEW"
       }
