@@ -3,11 +3,18 @@ import SwiftUI
 /// A real text editor for what key-by-key typing handles badly: long
 /// prompts, input methods, dictation, pasted text. Sends as one pasted
 /// block and Enter, or inserts without Enter. Recent entries come back
-/// with a swipe up (or the arrows).
+/// with a swipe up (or the arrows). While the pane's agent works and
+/// nothing is typed, Send is Stop (D74): the key bar and its Esc are
+/// hidden behind the card.
 struct TerminalComposeCard: View {
   @Binding var draft: String
   let isEnabled: Bool
+  /// The pane's agent, when it runs one.
+  var agentName: String?
+  var isAgentWorking = false
   let onSend: (_ pressEnter: Bool) -> Void
+  /// Interrupts the agent.
+  var onStop: () -> Void = {}
   let onClose: () -> Void
 
   @State private var history = ComposeHistoryStore.load()
@@ -15,9 +22,9 @@ struct TerminalComposeCard: View {
   @State private var historyIndex: Int?
   @FocusState private var isFocused: Bool
 
-  private var canSend: Bool {
-    isEnabled && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
+  private var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  private var canSend: Bool { isEnabled && hasDraft }
+  private var offersStop: Bool { isAgentWorking && !hasDraft }
 
   var body: some View {
     VStack(spacing: 10) {
@@ -40,9 +47,10 @@ struct TerminalComposeCard: View {
       .foregroundStyle(.secondary)
 
       HStack(alignment: .bottom, spacing: 10) {
-        TextField("Message to the pane", text: $draft, axis: .vertical)
+        TextField(agentName.map { "Message \($0)" } ?? "Message to the pane", text: $draft, axis: .vertical)
           .lineLimit(1...6)
-          .font(.system(.body, design: .monospaced))
+          // A message to an agent is prose; a line for a shell is a command.
+          .font(.system(.body, design: agentName == nil ? .monospaced : .default))
           .textInputAutocapitalization(.sentences)
           .focused($isFocused)
           .padding(.horizontal, 12)
@@ -50,6 +58,44 @@ struct TerminalComposeCard: View {
           .background(.fill.tertiary, in: .rect(cornerRadius: 18))
           .accessibilityIdentifier("compose-field")
 
+        if offersStop {
+          Button {
+            KeyHaptics.tap()
+            onStop()
+          } label: {
+            Image(systemName: "stop.fill")
+              .font(.system(size: 13, weight: .bold))
+              .foregroundStyle(Color(uiColor: .systemBackground))
+              .frame(width: 36, height: 36)
+              // A concrete colour: `.primary` resolves against the button's
+              // own foreground here and comes out grey.
+              .background(isEnabled ? AnyShapeStyle(Color.ink) : AnyShapeStyle(.quaternary), in: .circle)
+          }
+          .buttonStyle(.plain)
+          .disabled(!isEnabled)
+          .accessibilityLabel("Stop")
+          .accessibilityHint("Interrupts \(agentName ?? "the agent")")
+          .accessibilityIdentifier("compose-stop")
+        } else {
+          sendButton
+        }
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.top, 10)
+    .padding(.bottom, 10)
+    .background(.bar)
+    .overlay(alignment: .top) { Divider() }
+    .gesture(
+      DragGesture(minimumDistance: 24).onEnded { value in
+        guard abs(value.translation.height) > abs(value.translation.width) else { return }
+        browse(value.translation.height < 0 ? 1 : -1)
+      }
+    )
+    .onAppear { isFocused = true }
+  }
+
+  private var sendButton: some View {
         Menu {
           Button("Insert Without Enter", systemImage: "text.insert") { submit(pressEnter: false) }
         } label: {
@@ -65,20 +111,6 @@ struct TerminalComposeCard: View {
         .accessibilityLabel("Send")
         .accessibilityHint("Touch and hold to insert without Enter")
         .accessibilityIdentifier("compose-send")
-      }
-    }
-    .padding(.horizontal, 14)
-    .padding(.top, 10)
-    .padding(.bottom, 10)
-    .background(.bar)
-    .overlay(alignment: .top) { Divider() }
-    .gesture(
-      DragGesture(minimumDistance: 24).onEnded { value in
-        guard abs(value.translation.height) > abs(value.translation.width) else { return }
-        browse(value.translation.height < 0 ? 1 : -1)
-      }
-    )
-    .onAppear { isFocused = true }
   }
 
   private func submit(pressEnter: Bool) {

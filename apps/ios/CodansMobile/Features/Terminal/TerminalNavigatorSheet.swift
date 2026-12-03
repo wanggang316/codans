@@ -29,24 +29,17 @@ struct WorktreeTitle: View {
           .foregroundStyle(Color.ink)
           .lineLimit(1)
           .truncationMode(.middle)
-        HStack(spacing: 5) {
-          if let status {
-            StatusDot(color: status.kind.color, pulses: status.kind == .working, size: 6)
-            Text(status.text)
-              .foregroundStyle(status.kind == .idle ? Color.inkSecondary : status.kind.color)
-              .lineLimit(1)
-              // The state keeps its room; the place gives way first.
-              .layoutPriority(1)
+        // The state with the place when both fit whole, else the state
+        // alone: a place cut to "st…" says nothing.
+        Group {
+          if status == nil {
+            subtitle(nil, showsContext: true)
+          } else {
+            ViewThatFits(in: .horizontal) {
+              subtitle(status, showsContext: true)
+              subtitle(status, showsContext: false)
+            }
           }
-          if status != nil {
-            Text("·")
-              .foregroundStyle(Color.inkTertiary)
-              .accessibilityHidden(true)
-          }
-          Text(Self.context(for: location, hasStatus: status != nil))
-            .foregroundStyle(Color.inkSecondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
         }
         .font(.system(size: 12, weight: .medium))
       }
@@ -57,6 +50,28 @@ struct WorktreeTitle: View {
     .accessibilityElement(children: .combine)
     .accessibilityHint("Shows tabs and panes")
     .accessibilityIdentifier("worktree-title")
+  }
+
+  private func subtitle(_ status: Status?, showsContext: Bool) -> some View {
+    HStack(spacing: 5) {
+      if let status {
+        StatusDot(color: status.kind.color, pulses: status.kind == .working, size: 6)
+        Text(status.text)
+          .foregroundStyle(status.kind == .idle ? Color.inkSecondary : status.kind.color)
+          .lineLimit(1)
+      }
+      if showsContext {
+        if status != nil {
+          Text("·")
+            .foregroundStyle(Color.inkTertiary)
+            .accessibilityHidden(true)
+        }
+        Text(Self.context(for: location, hasStatus: status != nil))
+          .foregroundStyle(Color.inkSecondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+    }
   }
 
   struct Status: Equatable {

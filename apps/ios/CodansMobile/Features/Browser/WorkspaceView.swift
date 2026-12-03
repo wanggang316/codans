@@ -206,13 +206,16 @@ struct WorkspaceView: View {
 
   // MARK: - Selection
 
-  /// Lands on the selected worktree's pane: the one last viewed here, else
-  /// the Mac's selected tab's focused pane, else the first.
+  /// Lands on the selected worktree's pane: an agent waiting for an
+  /// answer, else the one last viewed here, else the worktree's agent,
+  /// else the Mac's selected tab's focused pane, else the first.
   private func resolvePane() {
     guard let worktreeID = selectedWorktreeID, let found = store.browser.worktree(id: worktreeID) else { return }
     if let paneID = selectedPaneID, store.browser.location(ofPane: paneID)?.worktree.id == worktreeID { return }
     selectedPaneID = TerminalLayout.landingPane(
-      in: found.worktree, remembered: paneMemory.pane(inWorktree: worktreeID))
+      in: found.worktree, remembered: paneMemory.pane(inWorktree: worktreeID),
+      waiting: store.agents.waitingPane(inWorktree: worktreeID),
+      agent: store.agents.leadingPane(inWorktree: worktreeID))
   }
 
   private func selectPendingPane() {

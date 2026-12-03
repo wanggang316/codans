@@ -235,6 +235,13 @@ struct TerminalKeysTests {
     let noSelection = IPC.WorktreeSummary(
       id: "W", name: "w", branch: nil, isPinned: false, selectedTabID: nil, tabs: worktree.tabs)
     #expect(TerminalLayout.landingPane(in: noSelection, remembered: nil) == "A")
+    // An agent waiting for an answer comes before both.
+    #expect(TerminalLayout.landingPane(in: worktree, remembered: "B", waiting: "Y") == "Y")
+    #expect(TerminalLayout.landingPane(in: worktree, remembered: "B", waiting: "gone") == "B")
+    // The worktree's agent comes before the Mac's selection, not before
+    // where the user left off.
+    #expect(TerminalLayout.landingPane(in: worktree, remembered: nil, agent: "Y") == "Y")
+    #expect(TerminalLayout.landingPane(in: worktree, remembered: "B", agent: "Y") == "B")
   }
 
   @Test

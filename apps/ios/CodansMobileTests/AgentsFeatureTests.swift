@@ -101,6 +101,34 @@ struct AgentsFeatureTests {
   }
 
   @Test
+  func theAgentWaitingLongestIsTheWorktreesWaitingPane() {
+    var state = AgentsFeature.State()
+    #expect(state.waitingPane(inWorktree: "W") == nil)
+    for entry in [
+      Fixtures.agent("A", state: "working"),
+      Fixtures.agent("B", state: "blocked", since: "2026-09-25T10:05:00Z"),
+      Fixtures.agent("C", state: "blocked", since: "2026-09-25T10:01:00Z"),
+    ] { state.entries[entry.paneID] = entry }
+    #expect(state.waitingPane(inWorktree: "W") == "C")
+    #expect(state.waitingPane(inWorktree: "other") == nil)
+    #expect(state.leadingPane(inWorktree: "W") == "C")
+  }
+
+  @Test
+  func theLeadingPaneIsTheMostUrgentThenTheMostRecentAgent() {
+    var state = AgentsFeature.State()
+    #expect(state.leadingPane(inWorktree: "W") == nil)
+    for entry in [
+      Fixtures.agent("A", state: "idle", since: "2026-09-25T10:09:00Z"),
+      Fixtures.agent("B", state: "idle", since: "2026-09-25T10:01:00Z"),
+    ] { state.entries[entry.paneID] = entry }
+    #expect(state.leadingPane(inWorktree: "W") == "A")
+    state.entries["B"] = Fixtures.agent("B", state: "working")
+    #expect(state.leadingPane(inWorktree: "W") == "B")
+    #expect(state.waitingPane(inWorktree: "W") == nil)
+  }
+
+  @Test
   func worktreeLookupReturnsItsProject() {
     var browser = BrowserFeature.State()
     #expect(browser.worktree(id: "W") == nil)

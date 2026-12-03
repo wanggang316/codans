@@ -35,6 +35,22 @@ struct AgentsFeature {
       AgentSummary(entries.values.filter { $0.worktreeID == worktreeID })
     }
 
+    /// The pane of the agent that has waited longest for an answer.
+    func waitingPane(inWorktree worktreeID: String) -> String? {
+      panes(inWorktree: worktreeID, of: .needsInput).first
+    }
+
+    /// The pane of the worktree's most urgent agent, the most recent one
+    /// when several are as urgent.
+    func leadingPane(inWorktree worktreeID: String) -> String? {
+      AgentGroup.Kind.allCases.lazy.compactMap { panes(inWorktree: worktreeID, of: $0).first }.first
+    }
+
+    private func panes(inWorktree worktreeID: String, of kind: AgentGroup.Kind) -> [String] {
+      kind.sorted(entries.values.filter { $0.worktreeID == worktreeID && AgentGroup.Kind(state: $0.state) == kind })
+        .map(\.paneID)
+    }
+
     func kind(ofPane paneID: String) -> AgentGroup.Kind? {
       entries[paneID].map { AgentGroup.Kind(state: $0.state) }
     }

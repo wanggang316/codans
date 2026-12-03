@@ -35,6 +35,8 @@ final class TerminalKeyboardState {
 struct TerminalPaneView: View {
   @Bindable var store: StoreOf<TerminalStreamFeature>
   let agent: String?
+  /// The pane's agent as the Mac reports it, when it runs one.
+  var agentStatus: TerminalAgentStatus?
   /// The keyboard state when this pane takes the keyboard; nil for the
   /// iPad's other split panes.
   var keyboard: TerminalKeyboardState?
@@ -68,7 +70,8 @@ struct TerminalPaneView: View {
         .overlay(alignment: .bottom) { bottomOverlays }
       if showsInputChrome, let keyboard {
         if store.isInteractive {
-          TerminalInputChrome(store: store, agent: agent, keyboard: keyboard, onShortcut: onShortcut)
+          TerminalInputChrome(
+            store: store, agent: agent, agentStatus: agentStatus, keyboard: keyboard, onShortcut: onShortcut)
         } else {
           TerminalViewOnlyBar()
         }
@@ -281,12 +284,21 @@ struct TerminalPaneView: View {
 
 // MARK: - Input chrome
 
+/// The agent running in a pane: its name and what it is doing.
+struct TerminalAgentStatus: Equatable {
+  let name: String
+  let kind: AgentGroup.Kind
+}
+
 /// What sits under the terminal that has the keyboard: the key bar or the
 /// compose card, plus the invisible `TerminalInputView` that is first
 /// responder. The key bar hides while a hardware keyboard is attached.
+/// While the pane's agent waits on a numbered prompt, its options sit
+/// above either as buttons (D73).
 struct TerminalInputChrome: View {
   @Bindable var store: StoreOf<TerminalStreamFeature>
   let agent: String?
+  var agentStatus: TerminalAgentStatus?
   let keyboard: TerminalKeyboardState
   var onShortcut: (TerminalHardwareShortcut) -> Void = { _ in }
 
@@ -299,13 +311,22 @@ struct TerminalInputChrome: View {
   var body: some View {
     @Bindable var keyboard = keyboard
     VStack(spacing: 0) {
+      if !store.screen.promptOptions.isEmpty {
+        AgentReplyBar(options: store.screen.promptOptions, isEnabled: store.canSendInput) { option in
+          store.send(.eventsRequested([.text(String(option.number))]))
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
       if keyboard.isComposing {
         TerminalComposeCard(
           draft: $store.composeDraft,
           isEnabled: store.canSendInput,
+          agentName: agentStatus?.name,
+          isAgentWorking: agentStatus?.kind == .working,
           onSend: { pressEnter in
             store.send(.composeSubmitted(pressEnter: pressEnter))
           },
+          onStop: { store.send(.eventsRequested([.press("Escape")])) },
           onClose: {
             keyboard.isComposing = false
             keyboard.isFocused = true
@@ -326,10 +347,16 @@ struct TerminalInputChrome: View {
       .accessibilityHidden(true)
     }
     .themeAnimation(keyboard.isComposing)
-    .onAppear { keyboard.isFocused = true }
+    .themeAnimation(store.screen.promptOptions)
+    .onAppear {
+      keyboard.isFocused = true
+      store.screen.watchesPrompt = agentStatus?.kind == .needsInput
+    }
+    .onChange(of: agentStatus?.kind) { _, kind in store.screen.watchesPrompt = kind == .needsInput }
     .onDisappear {
       keyboard.isFocused = false
       keyboard.markedText = nil
+      store.screen.watchesPrompt = false
     }
   }
 
