@@ -1,3 +1,4 @@
+import CodansCore
 import Foundation
 
 extension IPC {
@@ -225,6 +226,49 @@ extension IPC {
       self.isLive = isLive
       self.isFocused = isFocused
       self.isAttached = isAttached
+    }
+  }
+
+  /// Params for `hierarchy.listFiles`: one directory of a project's working
+  /// tree. With `worktreeID` the tree is that worktree; without it, the
+  /// project's main checkout or its one directory. `path` is relative to
+  /// the tree's root; absent is the root.
+  public struct FileListRequest: Codable, Equatable, Sendable {
+    public let projectID: ProjectID
+    public let worktreeID: WorktreeID?
+    public let path: String?
+
+    public init(projectID: ProjectID, worktreeID: WorktreeID? = nil, path: String? = nil) {
+      self.projectID = projectID
+      self.worktreeID = worktreeID
+      self.path = path
+    }
+  }
+
+  public struct FileEntry: Codable, Equatable, Sendable, Identifiable {
+    public let name: String
+    public let isDirectory: Bool
+
+    public var id: String { name }
+
+    public init(name: String, isDirectory: Bool) {
+      self.name = name
+      self.isDirectory = isDirectory
+    }
+  }
+
+  public struct FileListResponse: Codable, Equatable, Sendable {
+    /// The listed directory, relative to the tree's root; empty is the root.
+    public let path: String
+    /// Directories first, each group by name.
+    public let entries: [FileEntry]
+    /// The directory has more entries than one answer carries.
+    public let isTruncated: Bool
+
+    public init(path: String, entries: [FileEntry], isTruncated: Bool) {
+      self.path = path
+      self.entries = entries
+      self.isTruncated = isTruncated
     }
   }
 }

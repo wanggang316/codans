@@ -246,6 +246,7 @@ public final class MethodRouter {
     case .hierarchyDescribeTab: return await h.describeTab(request.params)
     case .hierarchyDescribePane: return await h.describePane(request.params)
     case .hierarchyWorktreeOptions: return await h.worktreeOptions(request.params)
+    case .hierarchyListFiles: return await h.listFiles(request.params)
     case .hierarchyResolveAlias: return await h.resolveAlias(request.params, peerPID: peerPID)
     default: return nil
     }

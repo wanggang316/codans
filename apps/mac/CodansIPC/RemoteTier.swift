@@ -48,7 +48,7 @@ extension IPC.Method {
       .hierarchyDescribeProject, .hierarchyDescribeWorktree, .hierarchyDescribeTab,
       .hierarchyDescribePane,
       .hierarchyResolveAlias, .hierarchyResolvePaneLabel, .hierarchyResolveWorktreeGlob,
-      .hierarchyWorktreeOptions,
+      .hierarchyWorktreeOptions, .hierarchyListFiles,
       .agentListStates, .agentListProfiles, .agentListSkills,
       .paneRead, .paneInfo, .paneAttachStream,
       .terminalReadText,

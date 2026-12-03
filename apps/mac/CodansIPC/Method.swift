@@ -90,6 +90,7 @@ extension IPC {
     case hierarchyResolvePaneLabel = "hierarchy.resolvePaneLabel"
     case hierarchyResolveWorktreeGlob = "hierarchy.resolveWorktreeGlob"
     case hierarchyWorktreeOptions = "hierarchy.worktreeOptions"
+    case hierarchyListFiles = "hierarchy.listFiles"
 
     // hierarchy — mutations
     case hierarchyAddProject = "hierarchy.addProject"
