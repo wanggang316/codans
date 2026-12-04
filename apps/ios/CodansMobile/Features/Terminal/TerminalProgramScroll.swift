@@ -183,9 +183,16 @@ nonisolated enum TerminalProgramScroll {
     mutating func release(rowHeight: CGFloat, now: Double) -> Int {
       guard isAnswered, rowHeight > 0 else { return 0 }
       expire(now: now, rowHeight: rowHeight)
+      // A program that ran ahead of the finger stays where it is: until
+      // now that was not shown, and showing it now, or asking for the rows
+      // back, would move the screen backward after the finger lifted.
+      if unshown * direction < 0 { unshown = 0 }
       isReleased = true
       guard stalled == 0 else { return 0 }
-      return ask(Int(wantedRows(rowHeight: rowHeight).rounded()), rowHeight: rowHeight, now: now)
+      var rows = Int(wantedRows(rowHeight: rowHeight).rounded())
+      // Nor are rows already on their way taken back.
+      if CGFloat(rows) * direction < 0 { rows = 0 }
+      return ask(rows, rowHeight: rowHeight, now: now)
     }
 
     private mutating func ask(_ rows: Int, rowHeight: CGFloat, now: Double) -> Int {

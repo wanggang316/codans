@@ -201,6 +201,19 @@ struct TerminalProgramScrollTests {
   }
 
   @Test
+  func liftingOverAProgramThatRanAheadMovesNothingBack() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    follower.scrolled(lines: 3, rowHeight: 14, now: 1.02)
+    // Two rows ahead of the finger: not shown while it is down, and
+    // neither shown nor taken back once it lifts.
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(follower.release(rowHeight: 14, now: 1.03) == 0)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(!follower.isWaitingForAnswer)
+  }
+
+  @Test
   func scrolledLinesAreReadFromTheProgramsOutput() {
     func lines(_ text: String) -> Int { TerminalProgramScroll.Follower.scrolledLines(in: Array(text.utf8)) }
     // Claude Code's redraw: a synchronized update that scrolls a region.
