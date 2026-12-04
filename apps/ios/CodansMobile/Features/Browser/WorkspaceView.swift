@@ -44,9 +44,14 @@ struct WorkspaceView: View {
         selectedWorktreeID: $selectedWorktreeID,
         showsSelection: sizeClass == .regular,
         actions: actions,
-        newAgent: { projectID in
-          store.send(.composer(.targetSelected(.newWorktree(projectID: projectID))))
+        newAgent: { target in
+          store.send(.composer(.targetSelected(target)))
           isComposerOpen = true
+        },
+        newTerminal: { projectID, worktreeID in
+          // Go there first: the new pane is followed only where the person is.
+          selectedWorktreeID = worktreeID
+          store.send(.browser(.newTerminalTapped(projectID: projectID, worktreeID: worktreeID)))
         }
       )
       .navigationTitle(store.connection.activeGateway?.displayName ?? "Codans")
@@ -55,15 +60,13 @@ struct WorkspaceView: View {
         ToolbarItem(placement: .principal) {
           HomeTitleMenu(store: store, actions: actions)
         }
-        ToolbarItem(placement: .primaryAction) {
-          AgentsToolbarButton(needsInput: store.agents.needsInputCount, action: actions.openAgents)
-        }
-      }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        // The last session's permission: the pill stays through a
+        // The last session's permission: the button stays through a
         // reconnect (its Send waits for live) instead of flickering away.
         if canCompose, store.browser.hierarchy != nil {
-          ComposerPill(profile: store.composer.profile) { isComposerOpen = true }
+          ToolbarItem(placement: .primaryAction) {
+            Button("New Agent", systemImage: "square.and.pencil") { isComposerOpen = true }
+              .accessibilityIdentifier("new-agent")
+          }
         }
       }
       .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
@@ -82,7 +85,7 @@ struct WorkspaceView: View {
           }
         }
     }
-    .composerPresentation(isPresented: $isComposerOpen, compact: sizeClass != .regular) {
+    .composerPresentation(isPresented: $isComposerOpen) {
       ComposerSheet(
         store: store.scope(state: \.composer, action: \.composer),
         projects: store.browser.projects,
@@ -114,6 +117,15 @@ struct WorkspaceView: View {
       followSelection()
       resolvePane()
     }
+    .onChange(of: store.browser.openedTerminal) { _, opened in
+      guard let opened else { return }
+      store.send(.browser(.openedTerminalHandled))
+      // Only where the person still is: they may have moved on meanwhile.
+      guard opened.worktreeID == selectedWorktreeID else { return }
+      paneMemory.remember(pane: opened.paneID, inWorktree: opened.worktreeID)
+      pendingPaneID = opened.paneID
+      selectPendingPane()
+    }
     .onChange(of: health.isLive) { _, isLive in
       if isLive, wasDropped { reconnects += 1 }
       wasDropped = !isLive && (wasLive || wasDropped)
@@ -138,7 +150,7 @@ struct WorkspaceView: View {
       location.worktree.id == selectedWorktreeID
     {
       if store.connection.supportsLiveTerminal {
-        TerminalDetailView(store: store, selectedPaneID: $selectedPaneID)
+        TerminalDetailView(store: store, selectedPaneID: $selectedPaneID, newAgent: openComposerOnSelection)
       } else {
         PaneDetailContainer(store: store, paneID: paneID)
           .safeAreaInset(edge: .top, spacing: 0) {
@@ -146,12 +158,7 @@ struct WorkspaceView: View {
           }
       }
     } else if let found = store.browser.worktree(id: selectedWorktreeID) {
-      StateView(
-        symbol: "terminal",
-        title: "No terminals",
-        message: "\(found.worktree.name) has no open terminals on your Mac."
-      )
-      .navigationTitle(found.worktree.name)
+      noTerminals(in: found.worktree, project: found.project)
     } else if store.browser.hierarchy == nil {
       // Nothing has arrived yet, so no selection can resolve: say what the
       // connection is doing instead of an empty page that never fills.
@@ -167,15 +174,51 @@ struct WorkspaceView: View {
     }
   }
 
+  /// A worktree with nothing open on the Mac. A device that may type can
+  /// open its first terminal from here instead of walking to the Mac.
+  private func noTerminals(in worktree: IPC.WorktreeSummary, project: IPC.ProjectSummary) -> some View {
+    let browser = store.browser
+    let isOpening = browser.openingTerminalInWorktree == worktree.id
+    let failure = browser.openTerminalFailure.flatMap { $0.worktreeID == worktree.id ? $0.message : nil }
+    let canOpen = canCompose && store.connection.supportsLiveTerminal
+    return StateView(
+      symbol: "terminal",
+      title: "No terminals",
+      message: failure ?? "\(worktree.name) has no open terminals on your Mac.",
+      status: isOpening ? "Opening a terminal…" : nil,
+      primary: canOpen && !isOpening
+        ? .init("New Terminal", identifier: "worktree-new-terminal") {
+          store.send(.browser(.newTerminalTapped(projectID: project.id, worktreeID: worktree.id)))
+        } : nil,
+      secondary: canCompose && !isOpening
+        ? .init("New Agent…", identifier: "worktree-new-agent", perform: openComposerOnSelection) : nil
+    )
+    .disabled(!health.isLive)
+    .navigationTitle(worktree.name)
+    .navigationBarTitleDisplayMode(.inline)
+  }
+
+  /// The composer, aimed at the worktree on screen whatever it was last
+  /// aimed at.
+  private func openComposerOnSelection() {
+    if let found = store.browser.worktree(id: selectedWorktreeID) {
+      store.send(.composer(.targetSelected(.worktree(projectID: found.project.id, worktreeID: found.worktree.id))))
+    }
+    isComposerOpen = true
+  }
+
   // MARK: - Selection
 
-  /// Lands on the selected worktree's pane: the one last viewed here, else
-  /// the Mac's selected tab's focused pane, else the first.
+  /// Lands on the selected worktree's pane: an agent waiting for an
+  /// answer, else the one last viewed here, else the worktree's agent,
+  /// else the Mac's selected tab's focused pane, else the first.
   private func resolvePane() {
     guard let worktreeID = selectedWorktreeID, let found = store.browser.worktree(id: worktreeID) else { return }
     if let paneID = selectedPaneID, store.browser.location(ofPane: paneID)?.worktree.id == worktreeID { return }
     selectedPaneID = TerminalLayout.landingPane(
-      in: found.worktree, remembered: paneMemory.pane(inWorktree: worktreeID))
+      in: found.worktree, remembered: paneMemory.pane(inWorktree: worktreeID),
+      waiting: store.agents.waitingPane(inWorktree: worktreeID),
+      agent: store.agents.leadingPane(inWorktree: worktreeID))
   }
 
   private func selectPendingPane() {
@@ -210,206 +253,8 @@ struct WorkspaceView: View {
   private static func exists(_ target: ComposerFeature.Target, in browser: BrowserFeature.State) -> Bool {
     switch target {
     case .worktree(_, let worktreeID): return browser.worktree(id: worktreeID) != nil
-    case .newWorktree(let projectID): return browser.project(id: projectID) != nil
+    case .newWorktree(let projectID), .branch(let projectID, _): return browser.project(id: projectID) != nil
     }
-  }
-}
-
-// MARK: - Home list
-
-/// Projects as folders, each with its worktrees; skeleton rows until the
-/// first data arrives, the reconnecting strip on top while not live.
-private struct HomeList: View {
-  let store: StoreOf<AppFeature>
-  @Binding var selectedWorktreeID: String?
-  /// Whether the list sits beside its detail. Decided by the split view's
-  /// size class: the sidebar column itself always reports compact.
-  let showsSelection: Bool
-  let actions: HomeActions
-  let newAgent: (String) -> Void
-
-  private var health: ConnectionHealth { store.connection.health }
-
-  var body: some View {
-    List(selection: $selectedWorktreeID) {
-      // A row, not a top inset: an inset sits under the bar's scroll-edge
-      // effect and is hard to read there. Beside a detail column the strip
-      // sits over the detail instead, so it shows once.
-      if !showsSelection, health.isPaired, !health.isLive, store.browser.hierarchy != nil {
-        ConnectionBanner(
-          health: health,
-          retry: { store.send(.connection(.connectTapped)) },
-          pairAgain: actions.openPairing
-        )
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .selectionDisabled()
-      }
-      if store.browser.hierarchy == nil {
-        skeleton
-      } else {
-        ForEach(store.browser.projects, id: \.id) { project in
-          Section {
-            ProjectHeaderRow(project: project, canCompose: canCompose) { newAgent(project.id) }
-              .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 4, trailing: 12))
-              .listRowSeparator(.hidden)
-              .listRowBackground(Color.clear)
-              .selectionDisabled()
-            ForEach(project.worktrees, id: \.id) { worktree in
-              WorktreeRow(
-                worktree: worktree,
-                agents: store.agents.summary(forWorktree: worktree.id),
-                isStale: !health.isLive
-              )
-              .tag(worktree.id)
-              .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-              .listRowSeparator(.hidden)
-              .listRowBackground(rowBackground(worktree.id))
-            }
-          }
-        }
-      }
-    }
-    .listStyle(.plain)
-    .scrollContentBackground(.hidden)
-    .background(Color.surface)
-    .overlay {
-      if let hierarchy = store.browser.hierarchy, hierarchy.projects.isEmpty {
-        StateView(
-          symbol: "folder",
-          title: "No projects yet",
-          message: "Projects you add in Codans on your Mac show up here.")
-      }
-    }
-    .themeAnimation(health.isLive)
-    .themeAnimation(store.browser.hierarchy == nil)
-  }
-
-  private var canCompose: Bool { store.connection.terminalPermission == .interactive }
-
-  /// A soft rounded fill for the sidebar's selection instead of the
-  /// system's solid accent bar; compact width has no persistent selection.
-  @ViewBuilder
-  private func rowBackground(_ id: String) -> some View {
-    if showsSelection, selectedWorktreeID == id {
-      RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        .fill(Color.surfaceMuted)
-        .padding(.horizontal, Theme.Space.xs)
-    } else {
-      Color.clear
-    }
-  }
-
-  @ViewBuilder
-  private var skeleton: some View {
-    Section {
-      HStack(spacing: Theme.Space.sm) {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-          .fill(Color.surfaceMuted)
-          .frame(width: 22, height: 18)
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(Color.surfaceMuted)
-          .frame(width: 96, height: 14)
-      }
-      .listRowInsets(EdgeInsets(top: 18, leading: 20, bottom: 8, trailing: 16))
-      .listRowSeparator(.hidden)
-      .listRowBackground(Color.clear)
-      .selectionDisabled()
-      ForEach(0..<4, id: \.self) { index in
-        SkeletonRow(variant: [0.1, 0.8, 0.4, 0.65][index])
-          .padding(.leading, HomeMetrics.rowIndent)
-          .padding(.vertical, 6)
-          .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
-          .listRowSeparator(.hidden)
-          .listRowBackground(Color.clear)
-          .selectionDisabled()
-      }
-    }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(health.title)
-    .accessibilityIdentifier("home-skeleton")
-  }
-}
-
-enum HomeMetrics {
-  /// Worktree rows start under the project's name, past its folder glyph.
-  static let rowIndent: CGFloat = 34
-  /// Room for the title between the iPad sidebar's toolbar buttons.
-  static let titleMaxWidth: CGFloat = 200
-}
-
-private struct ProjectHeaderRow: View {
-  let project: IPC.ProjectSummary
-  let canCompose: Bool
-  let newAgent: () -> Void
-
-  var body: some View {
-    HStack(spacing: Theme.Space.sm) {
-      Image(systemName: "folder")
-        .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
-        .frame(width: 22)
-        .accessibilityHidden(true)
-      Text(project.name)
-        .font(.system(size: 17, weight: .semibold))
-        .foregroundStyle(Color.ink)
-        .lineLimit(1)
-      Spacer(minLength: Theme.Space.xs)
-      if canCompose {
-        Button(action: newAgent) {
-          Image(systemName: "square.and.pencil")
-            .font(.system(size: 17, weight: .regular))
-            .foregroundStyle(Color.inkSecondary)
-            .frame(width: 36, height: 36)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("New Agent in \(project.name)")
-        .accessibilityIdentifier("project-new-agent")
-      }
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
-private struct WorktreeRow: View {
-  let worktree: IPC.WorktreeSummary
-  let agents: AgentSummary?
-  let isStale: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(worktree.name)
-        .font(.system(size: 17, weight: .regular))
-        .foregroundStyle(Color.ink)
-        .lineLimit(1)
-      HStack(spacing: Theme.Space.xs) {
-        Text(detail)
-          .font(.rowDetail)
-          .foregroundStyle(Color.inkSecondary)
-          .lineLimit(1)
-        if let agents, agents.kind != .idle {
-          AgentChip(kind: agents.kind, count: agents.count)
-        }
-      }
-    }
-    .padding(.leading, HomeMetrics.rowIndent)
-    .padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(.rect)
-    // Old data stays readable but reads as old.
-    .opacity(isStale ? 0.5 : 1)
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("worktree-row")
-  }
-
-  /// The branch when it says something the name does not, and the tabs.
-  private var detail: String {
-    let tabs = worktree.tabs.count == 1 ? "1 tab" : "\(worktree.tabs.count) tabs"
-    guard let branch = worktree.branch, branch != worktree.name else { return tabs }
-    return "\(branch) · \(tabs)"
   }
 }
 
@@ -479,30 +324,80 @@ struct HomeTitleMenu: View {
   }
 }
 
-/// Agents as a toolbar icon; an amber count sits on it while agents wait
-/// for input.
-struct AgentsToolbarButton: View {
-  let needsInput: Int
+/// Agents as a small capsule floating over the bottom of the home list:
+/// how many work and how many wait, or how many there are when none is
+/// active. A tap opens the agents list, with a light tap of its own.
+struct AgentsPill: View {
+  struct Counts: Equatable {
+    var working: Int
+    var blocked: Int
+    /// Every agent the Mac reports, idle ones included.
+    var total: Int
+
+    /// What the pill says when no agent works or waits.
+    var quietTitle: String {
+      switch total {
+      case 0: return "No agents"
+      case 1: return "1 agent"
+      default: return "\(total) agents"
+      }
+    }
+  }
+
+  let counts: Counts
   let action: () -> Void
 
+  @State private var taps = 0
+
+  private var working: Int { counts.working }
+  private var blocked: Int { counts.blocked }
+
   var body: some View {
-    Button(action: action) {
-      Image(systemName: "sparkles")
-        .overlay(alignment: .topTrailing) {
-          if needsInput > 0 {
-            Text("\(needsInput)")
-              .font(.system(size: 10, weight: .bold).monospacedDigit())
-              .foregroundStyle(.white)
-              .padding(.horizontal, 4)
-              .frame(minWidth: 15, minHeight: 15)
-              .background(Color.needsInput, in: .capsule)
-              .offset(x: 9, y: -7)
-          }
+    Button {
+      taps += 1
+      action()
+    } label: {
+      HStack(spacing: Theme.Space.xs) {
+        if working == 0, blocked == 0 {
+          Image(systemName: "sparkles")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.inkSecondary)
+            .accessibilityHidden(true)
+          Text(counts.quietTitle)
+            .foregroundStyle(Color.inkSecondary)
         }
+        if working > 0 {
+          count(working, "working", color: .working, pulses: true)
+        }
+        if working > 0, blocked > 0 {
+          Text("·").foregroundStyle(Color.inkTertiary)
+        }
+        if blocked > 0 {
+          count(blocked, "blocked", color: .needsInput, pulses: false)
+        }
+      }
+      .font(.system(size: 13, weight: .medium).monospacedDigit())
+      .padding(.horizontal, 14)
+      .frame(height: 36)
+      .contentShape(.capsule)
     }
+    .buttonStyle(.plain)
+    .glassEffect(.regular.interactive(), in: .capsule)
+    .sensoryFeedback(.impact(weight: .light), trigger: taps)
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel("Agents")
-    .accessibilityValue(needsInput > 0 ? "\(needsInput) need input" : "")
+    .accessibilityValue(
+      working == 0 && blocked == 0 ? "\(counts.quietTitle), none active" : "\(working) working, \(blocked) blocked"
+    )
+    .accessibilityAddTraits(.isButton)
     .accessibilityIdentifier("open-agents")
+  }
+
+  private func count(_ value: Int, _ word: String, color: Color, pulses: Bool) -> some View {
+    HStack(spacing: 5) {
+      StatusDot(color: color, pulses: pulses, size: 6)
+      Text("\(value) \(word)").foregroundStyle(Color.ink)
+    }
   }
 }
 
@@ -548,27 +443,14 @@ private struct LiveTerminalUnavailableNotice: View {
 }
 
 extension View {
-  /// Full screen on a phone, like a page of its own; a sheet in regular
-  /// width, where a full-screen card would be a wall of white.
+  /// The New Agent page, presented as a sheet over the workspace.
   func composerPresentation<Content: View>(
-    isPresented: Binding<Bool>, compact: Bool, @ViewBuilder content: @escaping () -> Content
+    isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
   ) -> some View {
-    modifier(ComposerPresentation(isPresented: isPresented, compact: compact, sheet: content))
-  }
-}
-
-private struct ComposerPresentation<Sheet: View>: ViewModifier {
-  @Binding var isPresented: Bool
-  let compact: Bool
-  @ViewBuilder let sheet: () -> Sheet
-
-  func body(content: Content) -> some View {
-    if compact {
-      content.fullScreenCover(isPresented: $isPresented, content: sheet)
-    } else {
-      content.sheet(isPresented: $isPresented) {
-        sheet().presentationSizing(.form)
-      }
+    sheet(isPresented: isPresented) {
+      content()
+        .presentationSizing(.form)
+        .presentationDragIndicator(.hidden)
     }
   }
 }

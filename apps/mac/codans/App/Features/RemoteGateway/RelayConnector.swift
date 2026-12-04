@@ -1,3 +1,4 @@
+import AppKit
 import CodansIPC
 import CodansRemote
 import Foundation
@@ -13,6 +14,14 @@ import os
 /// session WebSocket plus a plain TCP connection to the gateway on
 /// 127.0.0.1 and pumps bytes between them. The TLS-PSK session runs
 /// inside, end to end, so the gateway sees an ordinary client.
+///
+/// Waking from sleep and a change of network both leave the control
+/// socket dead without an error for up to a ping interval, and a backoff
+/// may be running on top; either one reconnects at once instead.
+///
+/// The relay is also told why this Mac is about to be unreachable (going
+/// to sleep, outside access turned off) and when a session cannot be
+/// served, so a phone gets that answer at once instead of a timeout.
 @MainActor
 @Observable
 final class RelayConnector {
@@ -35,6 +44,14 @@ final class RelayConnector {
   @ObservationIgnored private var lastStatusCode: Int?
   @ObservationIgnored private var loop: Task<Void, Never>?
   @ObservationIgnored private var pipes: [ObjectIdentifier: RelayPipe] = [:]
+  @ObservationIgnored private var pathMonitor: NWPathMonitor?
+  @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+  @ObservationIgnored private var sleepObserver: NSObjectProtocol?
+  /// The usable network path last seen, as its interface names; nil while
+  /// there is none. `hasPathBaseline` is false until the monitor's first
+  /// report, which describes the present and is not a change.
+  @ObservationIgnored private var lastPath: String?
+  @ObservationIgnored private var hasPathBaseline = false
   @ObservationIgnored private let queue = DispatchQueue(label: "com.gumpw.codans.remote.relay")
   @ObservationIgnored private let logger = Logger(subsystem: "com.gumpw.codans.remote", category: "relay")
 
@@ -57,17 +74,92 @@ final class RelayConnector {
   func start() {
     guard loop == nil else { return }
     loop = Task { [weak self] in await self?.run() }
+    observeReachability()
   }
 
-  /// Closes the control connection and every relayed session.
+  /// Closes the control connection and every relayed session. Stopping is
+  /// the user turning outside access off, which the relay is told first so
+  /// phones hear "turned off" rather than "offline".
   func stop() {
     loop?.cancel()
     loop = nil
-    control?.cancel(with: .goingAway, reason: nil)
+    if let control {
+      // The close waits for the send, or the message would be dropped with
+      // the socket.
+      RelaySocket.post(RemoteRelay.stateMessage(.disabled), on: control, thenClose: true)
+    }
     control = nil
     for pipe in pipes.values { pipe.cancel() }
     pipes = [:]
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    for observer in [wakeObserver, sleepObserver].compactMap({ $0 }) {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+    wakeObserver = nil
+    sleepObserver = nil
+    hasPathBaseline = false
+    lastPath = nil
     status = .off
+  }
+
+  // MARK: - Reachability
+
+  /// Replaces the control connection now, skipping any backoff. Relayed
+  /// sessions are sockets of their own and are left alone: the ones that
+  /// survived keep running, the others end by themselves.
+  func reconnectNow(reason: String) {
+    guard loop != nil else { return }
+    logger.info("relay control reconnecting: \(reason, privacy: .public)")
+    loop?.cancel()
+    // Cancelling the task alone does not interrupt a pending receive.
+    control?.cancel(with: .goingAway, reason: nil)
+    control = nil
+    loop = Task { [weak self] in await self?.run() }
+  }
+
+  private func observeReachability() {
+    // Network.framework and NotificationCenter call these off the main
+    // actor; `@Sendable` keeps them from being inferred MainActor-isolated,
+    // which would trap there.
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { @Sendable [weak self] path in
+      let usable = path.status == .satisfied ? path.availableInterfaces.map(\.name).joined(separator: ",") : nil
+      Task { @MainActor [weak self] in self?.pathChanged(to: usable) }
+    }
+    monitor.start(queue: queue)
+    pathMonitor = monitor
+    wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+    ) { @Sendable [weak self] _ in
+      Task { @MainActor [weak self] in self?.reconnectNow(reason: "woke from sleep") }
+    }
+    sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification, object: nil, queue: nil
+    ) { @Sendable [weak self] _ in
+      Task { @MainActor [weak self] in self?.announce(.sleeping) }
+    }
+  }
+
+  /// Tells the relay this Mac's state, best effort: a relay that never
+  /// hears it falls back to noticing the dead socket. Waking needs no
+  /// message of its own, because it replaces the control connection and a
+  /// new one is online by definition.
+  private func announce(_ state: RemoteRelay.MacState) {
+    guard let control else { return }
+    logger.info("relay state: \(state.rawValue, privacy: .public)")
+    RelaySocket.post(RemoteRelay.stateMessage(state), on: control)
+  }
+
+  private func pathChanged(to usable: String?) {
+    let previous = lastPath
+    let isChange = hasPathBaseline && usable != previous
+    lastPath = usable
+    hasPathBaseline = true
+    // Losing the network needs no attempt; getting one back, or another
+    // one, does.
+    guard isChange, usable != nil else { return }
+    reconnectNow(reason: "network changed")
   }
 
   /// The phones allowed to connect: hashes of their relay tokens. Sent now
@@ -126,6 +218,8 @@ final class RelayConnector {
   /// cannot be opened or fails.
   private func serveControl() async throws {
     guard let url = RemoteRelay.controlURL(coordinates) else { throw RelayError.invalidURL }
+    // What the last attempt was answered with explains nothing about this one.
+    lastStatusCode = nil
     let task = urlSession.webSocketTask(with: RemoteRelay.request(url, bearer: bearer))
     control = task
     task.resume()
@@ -173,7 +267,11 @@ final class RelayConnector {
     guard let port = gatewayPort().flatMap(NWEndpoint.Port.init(rawValue:)),
       let url = RemoteRelay.sessionURL(coordinates, session: session)
     else {
-      logger.notice("relay session dropped: gateway not listening")
+      logger.notice("relay session rejected: gateway not listening")
+      // Say so, or the phone waits out the relay's session timeout.
+      if let control, let message = RemoteRelay.rejectMessage(session: session, reason: .gatewayDown) {
+        RelaySocket.post(message, on: control)
+      }
       return
     }
     let socket = urlSession.webSocketTask(with: RemoteRelay.request(url, bearer: bearer))
@@ -226,6 +324,15 @@ nonisolated enum RelaySocket {
         task.cancel(with: .goingAway, reason: nil)
         return
       }
+    }
+  }
+
+  /// Sends `text` without waiting for it, best effort. With `thenClose`
+  /// the socket is closed once the send has finished either way, so the
+  /// message is not dropped with it.
+  static func post(_ text: String, on task: URLSessionWebSocketTask, thenClose: Bool = false) {
+    task.send(.string(text)) { _ in
+      if thenClose { task.cancel(with: .goingAway, reason: nil) }
     }
   }
 

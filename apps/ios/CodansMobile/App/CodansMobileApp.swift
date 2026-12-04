@@ -17,6 +17,11 @@ struct CodansMobileApp: App {
     #endif
   }
 
+  init() {
+    // Before the first keyboard, so a terminal can tell it is up.
+    SoftwareKeyboard.startTracking()
+  }
+
   var body: some Scene {
     WindowGroup {
       if Self.isHostingTests {

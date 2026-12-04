@@ -48,7 +48,8 @@ extension IPC.Method {
       .hierarchyDescribeProject, .hierarchyDescribeWorktree, .hierarchyDescribeTab,
       .hierarchyDescribePane,
       .hierarchyResolveAlias, .hierarchyResolvePaneLabel, .hierarchyResolveWorktreeGlob,
-      .agentListStates, .agentListProfiles,
+      .hierarchyWorktreeOptions, .hierarchyListFiles,
+      .agentListStates, .agentListProfiles, .agentListSkills,
       .paneRead, .paneInfo, .paneAttachStream,
       .terminalReadText,
       .workspaceDescribe,
@@ -66,13 +67,20 @@ extension IPC.Method {
     // confirms first.
     // A seat's size and lead lay the pane out for the device's screen,
     // which only a device that may type needs.
+    // A worktree's label and pin are catalog fields: they change how the
+    // list reads and nothing on disk or in git, and the Mac can set them
+    // back. Archive hides a worktree and stops its terminals: the folder,
+    // the branch and the panes stay, and the Mac restores it (D79). It can
+    // run the project's archive script, which is the user's own command
+    // for this step, as `agent.launch` runs the user's own agent command.
     case .terminalSendInput, .terminalSendKey, .terminalSendEvents,
       .paneSetStreamSize, .paneClaimSize, .paneInput,
       .agentLaunch, .hierarchyCreateWorktree,
       .hierarchyActivateWorktree, .hierarchyActivateTab, .hierarchyFocusPane,
       .hierarchyCreateTab, .hierarchyOpenPane, .hierarchySplitPane,
       .hierarchyZoomPane, .hierarchyUnzoomPane,
-      .hierarchyRenameTab, .hierarchyCloseTab, .hierarchyClosePane:
+      .hierarchyRenameTab, .hierarchyCloseTab, .hierarchyClosePane,
+      .hierarchyRenameWorktree, .hierarchySetWorktreePinned, .hierarchyArchiveWorktree:
       return .interactive
 
     // Never remote: destroys data, persists commands that later run as the
@@ -92,7 +100,6 @@ extension IPC.Method {
     // retry only clears crash-loop bookkeeping and does not restart an
     // exited shell, so there is nothing useful to expose yet.
     case .hierarchyAddProject, .hierarchyRenameProject, .hierarchySetProjectEditor,
-      .hierarchyRenameWorktree,
       .hierarchyResizePane, .hierarchySetPaneLabels,
       .hierarchyCreateTag, .hierarchyRenameTag, .hierarchyRecolorTag, .hierarchyRemoveTag,
       .hierarchySetProjectTags, .hierarchySetActiveTagFilter,

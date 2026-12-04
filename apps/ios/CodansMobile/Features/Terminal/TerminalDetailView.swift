@@ -15,6 +15,8 @@ import SwiftUI
 struct TerminalDetailView: View {
   let store: StoreOf<AppFeature>
   @Binding var selectedPaneID: String?
+  /// Opens the composer on the worktree on screen.
+  var newAgent: () -> Void = {}
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var cache = TerminalStoreCache()
@@ -83,6 +85,7 @@ struct TerminalDetailView: View {
             TerminalInputChrome(
               store: focused,
               agent: location.pane.agent,
+              agentStatus: agentStatus(ofPane: location.pane.id),
               keyboard: keyboard,
               onShortcut: { handle($0, location: location, focused: focused) }
             )
@@ -103,6 +106,7 @@ struct TerminalDetailView: View {
           TerminalPaneView(
             store: focused,
             agent: location.pane.agent,
+            agentStatus: agentStatus(ofPane: location.pane.id),
             keyboard: keyboard,
             onShortcut: { handle($0, location: location, focused: focused) },
             onCloseRequested: { closeConfirmation = .pane },
@@ -130,6 +134,12 @@ struct TerminalDetailView: View {
           canManage: permission == .interactive && isConnected,
           select: { selectedPaneID = $0 },
           newTab: { focused.send(.newTabTapped(cwd: location.pane.cwd)) },
+          newAgent: {
+            // The composer's field takes the keyboard; the terminal's input
+            // view would otherwise claim it back on its next update.
+            keyboard.isFocused = false
+            newAgent()
+          },
           split: { focused.send(.splitTapped($0)) },
           rename: {
             renameText = location.tab.title ?? ""
@@ -284,6 +294,12 @@ struct TerminalDetailView: View {
       Task { @MainActor in paneStore.send(.locationChanged(locator)) }
     }
     return paneStore
+  }
+
+  private func agentStatus(ofPane paneID: String) -> TerminalAgentStatus? {
+    store.agents.entries[paneID].map {
+      TerminalAgentStatus(name: $0.agentName, kind: AgentGroup.Kind(state: $0.state))
+    }
   }
 
   private func streamedPaneIDs(_ location: PaneLocation) -> Set<String> {

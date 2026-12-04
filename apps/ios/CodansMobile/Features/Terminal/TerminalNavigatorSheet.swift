@@ -29,19 +29,17 @@ struct WorktreeTitle: View {
           .foregroundStyle(Color.ink)
           .lineLimit(1)
           .truncationMode(.middle)
-        HStack(spacing: 5) {
-          if let status {
-            StatusDot(color: status.kind.color, pulses: status.kind == .working, size: 6)
-            Text(status.text)
-              .foregroundStyle(status.kind == .idle ? Color.inkSecondary : status.kind.color)
-              .lineLimit(1)
-              // The state keeps its room; the place gives way first.
-              .layoutPriority(1)
+        // The state with the place when both fit whole, else the state
+        // alone: a place cut to "st…" says nothing.
+        Group {
+          if status == nil {
+            subtitle(nil, showsContext: true)
+          } else {
+            ViewThatFits(in: .horizontal) {
+              subtitle(status, showsContext: true)
+              subtitle(status, showsContext: false)
+            }
           }
-          Text(Self.context(for: location, hasStatus: status != nil))
-            .foregroundStyle(Color.inkSecondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
         }
         .font(.system(size: 12, weight: .medium))
       }
@@ -52,6 +50,28 @@ struct WorktreeTitle: View {
     .accessibilityElement(children: .combine)
     .accessibilityHint("Shows tabs and panes")
     .accessibilityIdentifier("worktree-title")
+  }
+
+  private func subtitle(_ status: Status?, showsContext: Bool) -> some View {
+    HStack(spacing: 5) {
+      if let status {
+        StatusDot(color: status.kind.color, pulses: status.kind == .working, size: 6)
+        Text(status.text)
+          .foregroundStyle(status.kind == .idle ? Color.inkSecondary : status.kind.color)
+          .lineLimit(1)
+      }
+      if showsContext {
+        if status != nil {
+          Text("·")
+            .foregroundStyle(Color.inkTertiary)
+            .accessibilityHidden(true)
+        }
+        Text(Self.context(for: location, hasStatus: status != nil))
+          .foregroundStyle(Color.inkSecondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+    }
   }
 
   struct Status: Equatable {
@@ -115,6 +135,8 @@ struct TerminalNavigatorSheet: View {
   let canManage: Bool
   let select: (String) -> Void
   let newTab: () -> Void
+  /// Opens the composer on this worktree, to start an agent in a new tab.
+  let newAgent: () -> Void
   let split: (SplitDirection) -> Void
   let rename: () -> Void
   let openOnMac: () -> Void
@@ -182,6 +204,10 @@ struct TerminalNavigatorSheet: View {
   private var actions: some View {
     VStack(alignment: .leading, spacing: Theme.Space.xs) {
       NavigatorSectionTitle(text: "Actions")
+      NavigatorCard {
+        NavigatorActionRow(title: "New Agent…", symbol: "sparkles") { dismissThen(newAgent) }
+          .accessibilityIdentifier("navigator-new-agent")
+      }
       HStack(spacing: Theme.Space.xs) {
         NavigatorTile(title: "New Tab", symbol: "plus.square.on.square") { dismissThen(newTab) }
         NavigatorTile(title: "Split Right", symbol: "rectangle.split.2x1") { dismissThen { split(.right) } }

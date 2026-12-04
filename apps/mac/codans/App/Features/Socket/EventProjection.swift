@@ -13,6 +13,9 @@ enum EventProjection {
   /// pane has a surface; a pane without one reports the directory it was
   /// opened in. `paneIsLive` is nil when there is no terminal runtime, and
   /// then `isLive` is left out rather than claimed false.
+  ///
+  /// `changes`, `pullRequest` and `hasUnread` are the sidebar row's live
+  /// accessories, which the catalog does not hold.
   static func hierarchySummary(
     catalog: Catalog,
     handles: IPC.TargetHandles,
@@ -20,7 +23,10 @@ enum EventProjection {
     paneTitle: (PaneID) -> String?,
     activePaneID: PaneID? = nil,
     liveDirectory: (PaneID) -> String? = { _ in nil },
-    paneIsLive: ((PaneID) -> Bool)? = nil
+    paneIsLive: ((PaneID) -> Bool)? = nil,
+    changes: (WorktreeID) -> LocalDiffStats? = { _ in nil },
+    pullRequest: (WorktreeID) -> PullRequestSnapshot? = { _ in nil },
+    hasUnread: (WorktreeID) -> Bool = { _ in false }
   ) -> IPC.HierarchySummary {
     IPC.HierarchySummary(
       projects: catalog.projects.map { project in
@@ -56,9 +62,25 @@ enum EventProjection {
                   layout: tab.splitTree.root.map(layoutNode),
                   zoomedPaneID: tab.splitTree.zoomed?.description
                 )
-              }
+              },
+              isMain: !project.isWorkspace && project.gitRoot != nil && worktree.path == project.rootPath,
+              changes: changes(worktree.id).flatMap { stats in
+                stats.additions > 0 || stats.deletions > 0
+                  ? IPC.ChangeSummary(additions: stats.additions, deletions: stats.deletions) : nil
+              },
+              pullRequest: pullRequest(worktree.id).map {
+                IPC.PullRequestSummary(number: $0.number, state: $0.state.rawValue, isDraft: $0.isDraft)
+              },
+              hasUnread: hasUnread(worktree.id)
             )
-          }
+          },
+          rowWorktreeID: project.rowWorktree?.id.description,
+          isWorkspace: project.isWorkspace,
+          iconSymbol: project.icon.flatMap { icon in
+            if case .symbol(let name) = icon { return name }
+            return nil
+          },
+          colorHex: project.color?.hexValue
         )
       },
       selectedProjectID: catalog.selectedProjectID?.description,

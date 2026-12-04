@@ -65,6 +65,16 @@ enum DemoMode {
     #endif
   }
 
+  /// `CODANS_DISABLE_MUX=1` keeps a connection per client even when the Mac
+  /// multiplexes, to compare the two and to test the path older Macs take.
+  nonisolated static var disablesMux: Bool {
+    #if DEBUG
+      ProcessInfo.processInfo.environment["CODANS_DISABLE_MUX"] == "1"
+    #else
+      false
+    #endif
+  }
+
   static var initialSheet: String? {
     guard isEnabled else { return nil }
     return ProcessInfo.processInfo.environment["CODANS_DEMO_SHEET"]
@@ -192,18 +202,19 @@ enum DemoMode {
           }
           return RemoteSession(
             info: RemoteSessionInfo(
-              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive,
-              protocolMinor: protocolMinor),
+              serverVersion: "0.9.0", permission: readOnly ? .readOnly : .interactive, protocolMinor: protocolMinor),
             events: events)
         },
         // The demo gateway has no relay.
         connectRelay: { gateway, _ in throw RemoteFailure.macNotFound(gateway.displayName) },
-        disconnect: {},
+        disconnect: {}, isReachable: { true },
+        isReachableOnLAN: { _, _ in false },
         readPane: { paneID, _ in DemoFixtures.text(for: paneID) },
-        sendInput: { _, _ in },
-        sendKey: { _, _ in },
+        sendInput: { _, _ in }, sendKey: { _, _ in },
         listProfiles: { DemoFixtures.profiles },
         createWorktree: { _, _ in DemoFixtures.worktreeID },
+        worktreeOptions: { _ in DemoFixtures.worktreeOptions }, listSkills: { _ in DemoFixtures.skills },
+        listFiles: { _, _, path in DemoFixtures.files(at: path) },
         launchAgent: { _, _, _, _ in nil },
         attachStream: { paneID, _, _ in
           AsyncThrowingStream { continuation in
@@ -238,9 +249,9 @@ enum DemoMode {
         createTab: { _, _ in DemoFixtures.paneID("build") },
         splitPane: { _, _ in DemoFixtures.paneID("server") },
         renameTab: { _, _ in },
-        closeTab: { _ in },
-        closePane: { _ in },
-        activateTab: { _ in }
+        closeTab: { _ in }, closePane: { _ in },
+        activateTab: { _ in }, renameWorktree: { _, _, _ in }, setWorktreePinned: { _, _, _ in },
+        archiveWorktree: { _, _ in try await Task.sleep(for: .seconds(2)) }
       )
     }
   }
@@ -318,15 +329,91 @@ nonisolated enum DemoFixtures {
           worktrees: [
             IPC.WorktreeSummary(
               id: worktreeID, name: "feat/ios", branch: "feat/ios", isPinned: false, selectedTabID: agentTabID,
-              tabs: [agentTab, buildTab]),
+              tabs: [agentTab, buildTab], isMain: false,
+              changes: IPC.ChangeSummary(additions: 128, deletions: 34),
+              pullRequest: IPC.PullRequestSummary(number: 574, state: "open", isDraft: false)),
             IPC.WorktreeSummary(
-              id: mainWorktreeID, name: "main", branch: "main", isPinned: true, selectedTabID: mainTab.id,
-              tabs: [mainTab]),
-          ])
+              id: mainWorktreeID, name: "main", branch: "main", isPinned: false, selectedTabID: mainTab.id,
+              tabs: [mainTab], isMain: true),
+            IPC.WorktreeSummary(
+              id: "B0000000-0000-0000-0000-000000000003", name: "fix-zmx-reports", branch: "fix/zmx-reports",
+              isPinned: true, selectedTabID: nil, tabs: [], isMain: false,
+              pullRequest: IPC.PullRequestSummary(number: 571, state: "merged", isDraft: false), hasUnread: true),
+          ], isWorkspace: false, iconSymbol: "infinity", colorHex: "#1594F9"),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000002", name: "agent-workflow", isRemote: false,
+          selectedWorktreeID: nil,
+          worktrees: [
+            demoWorktree("B0000000-0000-0000-0000-000000000011", "main", isMain: true),
+            demoWorktree(
+              "B0000000-0000-0000-0000-000000000012", "second-agent", branch: "feat/second-agent",
+              changes: IPC.ChangeSummary(additions: 12, deletions: 0),
+              pullRequest: IPC.PullRequestSummary(number: 18, state: "open", isDraft: true)),
+          ], isWorkspace: false, iconSymbol: "hammer", colorHex: "#F29A46"),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000003", name: "notes", isRemote: false, selectedWorktreeID: nil,
+          worktrees: [demoWorktree("B0000000-0000-0000-0000-000000000021", "notes", branch: nil)],
+          rowWorktreeID: "B0000000-0000-0000-0000-000000000021", isWorkspace: false),
+        IPC.ProjectSummary(
+          id: "A0000000-0000-0000-0000-000000000004", name: "harness-stack", isRemote: true,
+          selectedWorktreeID: nil,
+          worktrees: [
+            demoWorktree("B0000000-0000-0000-0000-000000000031", "main", isMain: true),
+            demoWorktree(
+              "B0000000-0000-0000-0000-000000000032", "document-page-level", branch: "fix/document-page-level",
+              tabs: 0),
+            demoWorktree("B0000000-0000-0000-0000-000000000033", "spike-layout", branch: "spike/layout", tabs: 2),
+          ], isWorkspace: false),
       ],
       selectedProjectID: projectID,
       activePaneID: paneID("claude"))
   }
+
+  /// A worktree of the projects that only fill the home list: plain shell
+  /// tabs that no scenario opens.
+  private static func demoWorktree(
+    _ id: String, _ name: String, branch: String? = "main", tabs: Int = 1, isMain: Bool = false,
+    changes: IPC.ChangeSummary? = nil, pullRequest: IPC.PullRequestSummary? = nil
+  ) -> IPC.WorktreeSummary {
+    let tabs = (0..<tabs).map { index in
+      IPC.TabSummary(
+        id: "\(id)-T\(index)", handle: nil, title: "zsh", focusedPaneID: "\(id)-P\(index)",
+        panes: [
+          IPC.PaneSummary(
+            id: "\(id)-P\(index)", handle: nil, title: "zsh", agent: nil, labels: [], cwd: nil, isLive: true)
+        ])
+    }
+    return IPC.WorktreeSummary(
+      id: id, name: name, branch: isMain ? "main" : branch, isPinned: false, selectedTabID: tabs.first?.id,
+      tabs: tabs, isMain: isMain, changes: changes, pullRequest: pullRequest)
+  }
+
+  static func files(at path: String) -> IPC.FileListResponse {
+    let names: [(String, Bool)]
+    switch path {
+    case "": names = [("apps", true), ("docs", true), ("AGENTS.md", false), ("Makefile", false), ("README.md", false)]
+    case "docs": names = [("design-docs", true), ("architecture.md", false), ("product-spec.md", false)]
+    default: names = [("notes.md", false)]
+    }
+    return IPC.FileListResponse(
+      path: path, entries: names.map { IPC.FileEntry(name: $0.0, isDirectory: $0.1) }, isTruncated: false)
+  }
+
+  static let skills = IPC.AgentSkillsResponse(
+    skills: [
+      IPC.AgentSkillSummary(name: "code-review", summary: "Review the changes since a fixed point", call: "/code-review"),
+      IPC.AgentSkillSummary(name: "implement", summary: "Implement a task or spec as a verified change", call: "/implement"),
+      IPC.AgentSkillSummary(name: "pr-open", summary: "Open a pull request from a feature branch", call: "/pr-open"),
+      IPC.AgentSkillSummary(name: "release", summary: "Cut a stable release through a pull request", call: "/release"),
+      IPC.AgentSkillSummary(name: "tdd", summary: "Write the tests first", call: "/tdd"),
+    ],
+    callPrefix: "/", leadingOnly: false)
+
+  static let worktreeOptions = IPC.WorktreeOptions(
+    baseRefs: ["main", "feat/ios", "fix/zmx-reports", "spike/terminal-seat", "origin/main", "origin/release/1.8"],
+    localBranches: ["feat/ios", "fix/zmx-reports", "main", "spike/terminal-seat"],
+    heldBranches: ["main", "feat/ios", "fix/zmx-reports"], defaultBaseRef: "origin/main", fetchOrigin: true,
+    copyIgnored: false, copyUntracked: false, supportsCopy: true)
 
   static var agents: [IPC.AgentStateEntry] {
     [
@@ -339,7 +426,8 @@ nonisolated enum DemoFixtures {
     _ paneID: String, agent: String, name: String, state: String, worktree: String
   ) -> IPC.AgentStateEntry {
     IPC.AgentStateEntry(
-      paneID: paneID, handle: nil, agent: agent, agentName: name, state: state, since: "2026-09-26T08:00:00Z",
+      paneID: paneID, handle: nil, agent: agent, agentName: name, state: state,
+      since: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-240)),
       sessionID: nil, title: nil, projectID: projectID, projectName: "codans", worktreeID: worktree,
       worktreeName: worktree == worktreeID ? "feat/ios" : "main", tabID: agentTabID, tabTitle: nil,
       isFocused: false)

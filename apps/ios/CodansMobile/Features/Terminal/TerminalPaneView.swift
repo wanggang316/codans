@@ -35,6 +35,8 @@ final class TerminalKeyboardState {
 struct TerminalPaneView: View {
   @Bindable var store: StoreOf<TerminalStreamFeature>
   let agent: String?
+  /// The pane's agent as the Mac reports it, when it runs one.
+  var agentStatus: TerminalAgentStatus?
   /// The keyboard state when this pane takes the keyboard; nil for the
   /// iPad's other split panes.
   var keyboard: TerminalKeyboardState?
@@ -53,6 +55,8 @@ struct TerminalPaneView: View {
   /// `isInUseOnMac` after it has held for a moment: a fresh stream shows
   /// the Mac's grid for an instant before the daemon applies the claim.
   @State private var showsInUseOnMac = false
+  /// `isShowingMacLayout` after the same moment, until it has been read.
+  @State private var showsMacLayoutHint = false
   @Environment(\.scenePhase) private var scenePhase
   /// The Mac's terminal colours; reading them here redraws on a change.
   private var theme: TerminalTheme { TerminalThemeStore.shared.theme }
@@ -60,11 +64,14 @@ struct TerminalPaneView: View {
   var body: some View {
     VStack(spacing: 0) {
       screen
-        .overlay(alignment: .top) { topNotices.themeAnimation(isApproximateHintShown) }
+        .overlay(alignment: .top) {
+          topNotices.themeAnimation(isApproximateHintShown).themeAnimation(showsMacLayoutHint)
+        }
         .overlay(alignment: .bottom) { bottomOverlays }
       if showsInputChrome, let keyboard {
         if store.isInteractive {
-          TerminalInputChrome(store: store, agent: agent, keyboard: keyboard, onShortcut: onShortcut)
+          TerminalInputChrome(
+            store: store, agent: agent, agentStatus: agentStatus, keyboard: keyboard, onShortcut: onShortcut)
         } else {
           TerminalViewOnlyBar()
         }
@@ -80,6 +87,7 @@ struct TerminalPaneView: View {
     }
     .task(id: store.fidelity == .approximate && store.phase == .live) { await hideApproximateHintLater() }
     .task(id: store.isInUseOnMac) { await settleInUseOnMac() }
+    .task(id: store.isShowingMacLayout) { await showMacLayoutHint() }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { store.send(.movedToBackground) }
     }
@@ -148,6 +156,23 @@ struct TerminalPaneView: View {
     showsInUseOnMac = true
   }
 
+  /// Says once why the pane is laid out for the Mac, then steps aside:
+  /// the notice sits over the first rows of the screen.
+  private func showMacLayoutHint() async {
+    guard store.isShowingMacLayout else {
+      showsMacLayoutHint = false
+      return
+    }
+    // A pane nobody sees on the Mac shows the Mac's grid only for an
+    // instant, until the daemon applies this device's claim.
+    try? await Task.sleep(for: .milliseconds(600))
+    guard !Task.isCancelled else { return }
+    showsMacLayoutHint = true
+    try? await Task.sleep(for: .seconds(8))
+    guard !Task.isCancelled else { return }
+    showsMacLayoutHint = false
+  }
+
   @ViewBuilder
   private var topNotices: some View {
     if store.notice == .paneNotOpenOnMac {
@@ -161,6 +186,18 @@ struct TerminalPaneView: View {
       .padding(.horizontal, Theme.Space.sm)
       .padding(.top, Theme.Space.xs)
       .transition(.opacity)
+    } else if showsMacLayoutHint, store.isShowingMacLayout, !store.isStale {
+      TerminalNotice(
+        symbol: "macwindow",
+        title: "Laid out for \(macName ?? "your Mac")",
+        message: "Typing here fits it to this \(UIDevice.current.localizedModel).",
+        actionTitle: store.isTakingOver ? "Fitting…" : "Fit",
+        action: { store.send(.fitToDeviceTapped) }
+      )
+      .padding(.horizontal, Theme.Space.sm)
+      .padding(.top, Theme.Space.xs)
+      .transition(.opacity)
+      .accessibilityIdentifier("terminal-mac-layout")
     } else if isApproximateHintShown, store.fidelity == .approximate, store.phase == .live {
       HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
         Image(systemName: "info.circle")
@@ -247,12 +284,21 @@ struct TerminalPaneView: View {
 
 // MARK: - Input chrome
 
+/// The agent running in a pane: its name and what it is doing.
+struct TerminalAgentStatus: Equatable {
+  let name: String
+  let kind: AgentGroup.Kind
+}
+
 /// What sits under the terminal that has the keyboard: the key bar or the
 /// compose card, plus the invisible `TerminalInputView` that is first
 /// responder. The key bar hides while a hardware keyboard is attached.
+/// While the pane's agent waits on a numbered prompt, its options sit
+/// above either as buttons (D73).
 struct TerminalInputChrome: View {
   @Bindable var store: StoreOf<TerminalStreamFeature>
   let agent: String?
+  var agentStatus: TerminalAgentStatus?
   let keyboard: TerminalKeyboardState
   var onShortcut: (TerminalHardwareShortcut) -> Void = { _ in }
 
@@ -265,13 +311,22 @@ struct TerminalInputChrome: View {
   var body: some View {
     @Bindable var keyboard = keyboard
     VStack(spacing: 0) {
+      if !store.screen.promptOptions.isEmpty {
+        AgentReplyBar(options: store.screen.promptOptions, isEnabled: store.canSendInput) { option in
+          store.send(.eventsRequested([.text(String(option.number))]))
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
       if keyboard.isComposing {
         TerminalComposeCard(
           draft: $store.composeDraft,
           isEnabled: store.canSendInput,
+          agentName: agentStatus?.name,
+          isAgentWorking: agentStatus?.kind == .working,
           onSend: { pressEnter in
             store.send(.composeSubmitted(pressEnter: pressEnter))
           },
+          onStop: { store.send(.eventsRequested([.press("Escape")])) },
           onClose: {
             keyboard.isComposing = false
             keyboard.isFocused = true
@@ -279,6 +334,19 @@ struct TerminalInputChrome: View {
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if showsKeyBar {
+        // The reply buttons take the row while the agent waits on a choice.
+        if let agentStatus, store.screen.promptOptions.isEmpty {
+          AgentMessageBar(
+            agentName: agentStatus.name,
+            isAgentWorking: agentStatus.kind == .working,
+            isEnabled: store.canSendInput,
+            compose: {
+              keyboard.isFocused = false
+              keyboard.isComposing = true
+            },
+            stop: { store.send(.eventsRequested([.press("Escape")])) }
+          )
+        }
         keyBar
       }
     }
@@ -292,10 +360,17 @@ struct TerminalInputChrome: View {
       .accessibilityHidden(true)
     }
     .themeAnimation(keyboard.isComposing)
-    .onAppear { keyboard.isFocused = true }
+    .themeAnimation(store.screen.promptOptions)
+    .themeAnimation(agentStatus)
+    .onAppear {
+      keyboard.isFocused = true
+      store.screen.watchesPrompt = agentStatus?.kind == .needsInput
+    }
+    .onChange(of: agentStatus?.kind) { _, kind in store.screen.watchesPrompt = kind == .needsInput }
     .onDisappear {
       keyboard.isFocused = false
       keyboard.markedText = nil
+      store.screen.watchesPrompt = false
     }
   }
 

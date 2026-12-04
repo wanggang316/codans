@@ -1,5 +1,6 @@
 import CodansIPC
 import ComposableArchitecture
+import Foundation
 import Testing
 
 @testable import CodansMobile
@@ -101,6 +102,34 @@ struct AgentsFeatureTests {
   }
 
   @Test
+  func theAgentWaitingLongestIsTheWorktreesWaitingPane() {
+    var state = AgentsFeature.State()
+    #expect(state.waitingPane(inWorktree: "W") == nil)
+    for entry in [
+      Fixtures.agent("A", state: "working"),
+      Fixtures.agent("B", state: "blocked", since: "2026-09-25T10:05:00Z"),
+      Fixtures.agent("C", state: "blocked", since: "2026-09-25T10:01:00Z"),
+    ] { state.entries[entry.paneID] = entry }
+    #expect(state.waitingPane(inWorktree: "W") == "C")
+    #expect(state.waitingPane(inWorktree: "other") == nil)
+    #expect(state.leadingPane(inWorktree: "W") == "C")
+  }
+
+  @Test
+  func theLeadingPaneIsTheMostUrgentThenTheMostRecentAgent() {
+    var state = AgentsFeature.State()
+    #expect(state.leadingPane(inWorktree: "W") == nil)
+    for entry in [
+      Fixtures.agent("A", state: "idle", since: "2026-09-25T10:09:00Z"),
+      Fixtures.agent("B", state: "idle", since: "2026-09-25T10:01:00Z"),
+    ] { state.entries[entry.paneID] = entry }
+    #expect(state.leadingPane(inWorktree: "W") == "A")
+    state.entries["B"] = Fixtures.agent("B", state: "working")
+    #expect(state.leadingPane(inWorktree: "W") == "B")
+    #expect(state.waitingPane(inWorktree: "W") == nil)
+  }
+
+  @Test
   func worktreeLookupReturnsItsProject() {
     var browser = BrowserFeature.State()
     #expect(browser.worktree(id: "W") == nil)
@@ -110,5 +139,22 @@ struct AgentsFeatureTests {
     #expect(found?.worktree.name == "main")
     #expect(browser.worktree(id: "nope") == nil)
     #expect(browser.worktree(id: nil) == nil)
+  }
+
+  @Test
+  func rowIsTitledByItsOwnTitleElseTheAgent() {
+    #expect(AgentRowText.title(sessionTitle: nil, tabTitle: " ", agentName: "Codex") == "Codex")
+    #expect(AgentRowText.title(sessionTitle: nil, tabTitle: "relay", agentName: "Codex") == "relay")
+    #expect(AgentRowText.title(sessionTitle: "Fix the relay", tabTitle: "relay", agentName: "Codex") == "Fix the relay")
+  }
+
+  @Test
+  func rowTimeIsOneShortUnit() throws {
+    let start = try #require(AgentRowText.date("2026-12-03T10:00:00Z"))
+    #expect(AgentRowText.date("2026-12-03T10:00:00.250Z") != nil)
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(30)) == "now")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(5 * 60)) == "5m")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(2 * 3600 + 60)) == "2h")
+    #expect(AgentRowText.elapsed(from: start, to: start.addingTimeInterval(3 * 86400)) == "3d")
   }
 }

@@ -53,19 +53,41 @@ extension IPC {
     public let isRemote: Bool
     public let selectedWorktreeID: String?
     public let worktrees: [WorktreeSummary]
+    /// The worktree the Project's own sidebar row stands for: a plain or
+    /// remote folder has no repository, so its row opens this worktree and
+    /// lists no child row for it. Nil for a git Project and a Workspace, and
+    /// absent from older servers.
+    public let rowWorktreeID: String?
+    /// Whether the Project is a Workspace. Absent from older servers.
+    public let isWorkspace: Bool?
+    /// The SF Symbol the Project's row shows, when the user picked one.
+    /// Nil for the default glyph and for custom artwork, which stays on the
+    /// Mac. Absent from older servers.
+    public let iconSymbol: String?
+    /// The Project's color as `#RRGGBB`, which tints its icon. Nil for no
+    /// color. Absent from older servers.
+    public let colorHex: String?
 
     public init(
       id: String,
       name: String,
       isRemote: Bool,
       selectedWorktreeID: String?,
-      worktrees: [WorktreeSummary]
+      worktrees: [WorktreeSummary],
+      rowWorktreeID: String? = nil,
+      isWorkspace: Bool? = nil,
+      iconSymbol: String? = nil,
+      colorHex: String? = nil
     ) {
       self.id = id
       self.name = name
       self.isRemote = isRemote
       self.selectedWorktreeID = selectedWorktreeID
       self.worktrees = worktrees
+      self.rowWorktreeID = rowWorktreeID
+      self.isWorkspace = isWorkspace
+      self.iconSymbol = iconSymbol
+      self.colorHex = colorHex
     }
   }
 
@@ -76,6 +98,17 @@ extension IPC {
     public let isPinned: Bool
     public let selectedTabID: String?
     public let tabs: [TabSummary]
+    /// Whether this is the main checkout of a git Project, which the
+    /// sidebar lists first. Absent from older servers.
+    public let isMain: Bool?
+    /// Uncommitted line counts, as the sidebar's `+N −M` chip shows them.
+    /// Nil while the Mac has none to show.
+    public let changes: ChangeSummary?
+    /// The Pull Request of the worktree's branch, if the Mac knows one.
+    public let pullRequest: PullRequestSummary?
+    /// Whether the worktree has unread notifications on the Mac. Absent
+    /// from older servers.
+    public let hasUnread: Bool?
 
     public init(
       id: String,
@@ -83,7 +116,11 @@ extension IPC {
       branch: String?,
       isPinned: Bool,
       selectedTabID: String?,
-      tabs: [TabSummary]
+      tabs: [TabSummary],
+      isMain: Bool? = nil,
+      changes: ChangeSummary? = nil,
+      pullRequest: PullRequestSummary? = nil,
+      hasUnread: Bool? = nil
     ) {
       self.id = id
       self.name = name
@@ -91,6 +128,36 @@ extension IPC {
       self.isPinned = isPinned
       self.selectedTabID = selectedTabID
       self.tabs = tabs
+      self.isMain = isMain
+      self.changes = changes
+      self.pullRequest = pullRequest
+      self.hasUnread = hasUnread
+    }
+  }
+
+  /// Uncommitted lines added and removed in a worktree.
+  public struct ChangeSummary: Codable, Equatable, Sendable {
+    public let additions: Int
+    public let deletions: Int
+
+    public init(additions: Int, deletions: Int) {
+      self.additions = additions
+      self.deletions = deletions
+    }
+  }
+
+  /// What a worktree row says about its Pull Request.
+  public struct PullRequestSummary: Codable, Equatable, Sendable {
+    public let number: Int
+    /// `PullRequestState.rawValue` (`open` / `merged` / `closed`). A plain
+    /// string so a state newer than the client still decodes.
+    public let state: String
+    public let isDraft: Bool
+
+    public init(number: Int, state: String, isDraft: Bool) {
+      self.number = number
+      self.state = state
+      self.isDraft = isDraft
     }
   }
 

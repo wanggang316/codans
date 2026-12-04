@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,15 +26,43 @@ import (
 const (
 	StatusReplaced       websocket.StatusCode = 4000 // a newer control connection took over
 	StatusMacUnreachable websocket.StatusCode = 4502 // could not notify the Mac
+	StatusMacRefused     websocket.StatusCode = 4503 // the Mac declined the session; the close reason says why
 	StatusMacTimeout     websocket.StatusCode = 4504 // the Mac never opened its session half
 )
 
 const maxTokenHashes = 1024
 
+// Refusals of a phone's connect keep their HTTP status and say why in the
+// X-Codans-Reason response header; a 404 also carries X-Codans-Last-Seen
+// (Unix seconds) when the relay knows it. Older phones ignore both.
+const (
+	headerReason   = "X-Codans-Reason"
+	headerLastSeen = "X-Codans-Last-Seen"
+
+	reasonMacOffline       = "mac_offline"        // 404: no control connection
+	reasonMacSleeping      = "mac_sleeping"       // 404: the Mac said it was going to sleep
+	reasonRelayDisabled    = "relay_disabled"     // 404: the Mac turned relay access off
+	reasonDeviceNotAllowed = "device_not_allowed" // 403: the token is not in the Mac's list
+	reasonTokensPending    = "tokens_pending"     // 403: the Mac has not sent its list yet
+	reasonRateLimited      = "rate_limited"       // 429
+	reasonSessionLimit     = "session_limit"      // 429: the Mac's session cap is reached
+)
+
+// States a Mac declares on its control connection.
+const (
+	stateOnline   = "online"
+	stateSleeping = "sleeping"
+	stateDisabled = "disabled"
+)
+
+// Reasons a Mac may give when it rejects a session; anything else is
+// forwarded as "refused".
+var rejectReasons = map[string]bool{"gateway_down": true}
+
 // Config tunes the relay. Zero values take the protocol defaults.
 type Config struct {
 	PingInterval      time.Duration // default 25 s
-	SessionTimeout    time.Duration // how long a phone waits for the Mac; default 10 s
+	SessionTimeout    time.Duration // how long a phone waits for the Mac; default 5 s
 	MaxSessionsPerMac int           // default 32
 	MaxMessageBytes   int64         // default 1 MiB
 	ConnectsPerMinute int           // per Mac and per client IP; default 60
@@ -47,7 +76,7 @@ func (c *Config) setDefaults() {
 		c.PingInterval = 25 * time.Second
 	}
 	if c.SessionTimeout <= 0 {
-		c.SessionTimeout = 10 * time.Second
+		c.SessionTimeout = 5 * time.Second
 	}
 	if c.MaxSessionsPerMac <= 0 {
 		c.MaxSessionsPerMac = 32
@@ -69,13 +98,17 @@ func (c *Config) setDefaults() {
 type macState struct {
 	control  *websocket.Conn
 	sessions int // reserved or active sessions
+	// declared is the state the Mac last reported on control ("" is online).
+	declared string
 }
 
 // macHalf is the Mac's session connection handed to the waiting phone handler;
-// done is closed once the pipe ends so the Mac's handler can return.
+// done is closed once the pipe ends so the Mac's handler can return. A nil
+// conn means the Mac rejected the session for reason.
 type macHalf struct {
-	conn *websocket.Conn
-	done chan struct{}
+	conn   *websocket.Conn
+	done   chan struct{}
+	reason string
 }
 
 type pendingSession struct {
@@ -167,6 +200,7 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	st := s.mac(macID)
 	old := st.control
 	st.control = conn
+	st.declared = ""
 	s.mu.Unlock()
 	if old != nil {
 		go old.Close(StatusReplaced, "replaced by a newer control connection")
@@ -175,11 +209,20 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		s.mu.Lock()
-		if st.control == conn {
+		current := st.control == conn
+		declared := st.declared
+		if current {
 			st.control = nil
+			st.declared = ""
 		}
 		s.mu.Unlock()
-		log.Info("mac control disconnected")
+		// A replaced connection is not the Mac going away.
+		if current {
+			if err := s.store.SetLastSeen(macID, declared, time.Now().Unix()); err != nil {
+				log.Error("persist last seen", "err", err)
+			}
+		}
+		log.Info("mac control disconnected", "state", declared)
 	}()
 
 	for {
@@ -191,8 +234,11 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		var msg struct {
-			Type   string   `json:"type"`
-			Hashes []string `json:"hashes"`
+			Type    string   `json:"type"`
+			Hashes  []string `json:"hashes"`
+			State   string   `json:"state"`
+			Session string   `json:"session"`
+			Reason  string   `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &msg); err != nil {
 			conn.Close(websocket.StatusPolicyViolation, "invalid control message")
@@ -208,6 +254,20 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 				log.Error("persist token hashes", "err", err)
 			}
 			log.Info("token hashes updated", "count", len(msg.Hashes))
+		case "state":
+			declared, ok := map[string]string{stateOnline: "", stateSleeping: stateSleeping, stateDisabled: stateDisabled}[msg.State]
+			if !ok {
+				log.Warn("unknown mac state", "state", msg.State)
+				continue
+			}
+			s.mu.Lock()
+			if st.control == conn {
+				st.declared = declared
+			}
+			s.mu.Unlock()
+			log.Info("mac state", "state", msg.State)
+		case "reject":
+			s.rejectSession(macID, msg.Session, msg.Reason)
 		default:
 			log.Warn("unknown control message", "type", msg.Type)
 		}
@@ -247,6 +307,51 @@ func (s *Server) handleMacSession(w http.ResponseWriter, r *http.Request) {
 	<-half.done
 }
 
+// rejectSession answers a pending session on the Mac's behalf: the waiting
+// phone is closed with StatusMacRefused at once instead of timing out.
+func (s *Server) rejectSession(macID, sessionID, reason string) {
+	if !rejectReasons[reason] {
+		reason = "refused"
+	}
+	s.mu.Lock()
+	p := s.pending[sessionID]
+	if p != nil && p.macID == macID {
+		delete(s.pending, sessionID)
+	} else {
+		p = nil
+	}
+	s.mu.Unlock()
+	if p != nil {
+		p.ready <- &macHalf{reason: reason}
+	}
+}
+
+// refuse answers a phone's connect with status and a machine-readable reason.
+func refuse(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set(headerReason, reason)
+	http.Error(w, strings.ReplaceAll(reason, "_", " "), status)
+}
+
+// refuseAway is the 404 for a Mac without a usable control connection:
+// asleep, switched off, or simply gone, with when it was last connected.
+func (s *Server) refuseAway(w http.ResponseWriter, macID, declared string, connected bool) {
+	lastSeen := time.Now().Unix()
+	if !connected {
+		declared, lastSeen = s.store.LastSeen(macID)
+	}
+	reason := reasonMacOffline
+	switch declared {
+	case stateSleeping:
+		reason = reasonMacSleeping
+	case stateDisabled:
+		reason = reasonRelayDisabled
+	}
+	if lastSeen > 0 {
+		w.Header().Set(headerLastSeen, strconv.FormatInt(lastSeen, 10))
+	}
+	refuse(w, http.StatusNotFound, reason)
+}
+
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	macID := r.PathValue("macID")
 	if !validID(macID) {
@@ -259,22 +364,29 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.store.TokenAllowed(macID, token) {
-		http.Error(w, "not allowed", http.StatusForbidden)
+		reason := reasonDeviceNotAllowed
+		if s.store.TokensPending(macID) {
+			reason = reasonTokensPending
+		}
+		refuse(w, http.StatusForbidden, reason)
 		return
 	}
 	log := s.log.With("mac", idPrefix(macID))
 
 	s.mu.Lock()
-	online := s.macs[macID] != nil && s.macs[macID].control != nil
+	connected, declared := false, ""
+	if st := s.macs[macID]; st != nil && st.control != nil {
+		connected, declared = true, st.declared
+	}
 	s.mu.Unlock()
-	if !online {
-		http.Error(w, "mac offline", http.StatusNotFound)
+	if !connected || declared != "" {
+		s.refuseAway(w, macID, declared, connected)
 		return
 	}
 	ip := clientIP(r)
 	if !s.ipRate.allow(ip) || !s.macRate.allow(macID) {
 		log.Warn("connect rate limited", "ip", ip)
-		http.Error(w, "too many connects", http.StatusTooManyRequests)
+		refuse(w, http.StatusTooManyRequests, reasonRateLimited)
 		return
 	}
 
@@ -284,14 +396,15 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	st := s.macs[macID]
 	control := st.control
 	switch {
-	case control == nil:
+	case control == nil || st.declared != "":
+		declared := st.declared
 		s.mu.Unlock()
-		http.Error(w, "mac offline", http.StatusNotFound)
+		s.refuseAway(w, macID, declared, control != nil)
 		return
 	case st.sessions >= s.cfg.MaxSessionsPerMac:
 		s.mu.Unlock()
 		log.Warn("session limit reached")
-		http.Error(w, "too many sessions", http.StatusTooManyRequests)
+		refuse(w, http.StatusTooManyRequests, reasonSessionLimit)
 		return
 	}
 	st.sessions++
@@ -329,6 +442,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	case half == nil:
 		phone.Close(StatusMacUnreachable, "mac session failed")
+		return
+	case half.conn == nil:
+		log.Info("mac rejected session", "reason", half.reason)
+		phone.Close(StatusMacRefused, half.reason)
 		return
 	}
 	defer close(half.done)

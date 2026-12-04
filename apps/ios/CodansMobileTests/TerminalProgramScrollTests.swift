@@ -1,0 +1,180 @@
+import CodansIPC
+import ComposableArchitecture
+import Foundation
+import Testing
+
+@testable import CodansMobile
+
+/// A swipe over a full-screen program: travel into rows, rows into arrow
+/// keys or wheel reports.
+@MainActor
+struct TerminalProgramScrollTests {
+  private static let wheelUp = "\u{1B}[<64;40;12M"
+
+  @Test
+  func travelBecomesWholeRowsAndKeepsTheRest() {
+    var travel = TerminalProgramScroll.Travel()
+    #expect(travel.rows(forTravel: 10, rowHeight: 14) == 0)
+    #expect(travel.rows(forTravel: 10, rowHeight: 14) == 1)
+    #expect(travel.rows(forTravel: 36, rowHeight: 14) == 3)
+    // Back the other way: the leftover 0 pt, then two rows up.
+    #expect(travel.rows(forTravel: -28, rowHeight: 14) == -2)
+    #expect(travel.rows(forTravel: 5, rowHeight: 0) == 0)
+  }
+
+  @Test
+  func oneUpdateNeverQueuesMoreThanItsCap() {
+    var travel = TerminalProgramScroll.Travel()
+    #expect(travel.rows(forTravel: 10_000, rowHeight: 14) == TerminalProgramScroll.maxRowsPerUpdate)
+  }
+
+  @Test
+  func aProgramThatDoesNotTrackTheMouseGetsArrowKeys() {
+    #expect(TerminalProgramScroll.events(rows: 2, wheel: nil) == [.press("ArrowUp"), .press("ArrowUp")])
+    #expect(TerminalProgramScroll.events(rows: -1, wheel: nil) == [.press("ArrowDown")])
+    #expect(TerminalProgramScroll.events(rows: 0, wheel: nil).isEmpty)
+  }
+
+  @Test
+  func aProgramThatTracksTheMouseGetsOneWheelReportPerRow() {
+    let two = TerminalProgramScroll.events(rows: 2, wheel: Self.wheelUp)
+    #expect(two == [.text(Self.wheelUp + Self.wheelUp)])
+    let down = "\u{1B}[<65;40;12M"
+    #expect(TerminalProgramScroll.events(rows: -1, wheel: down) == [.text(down)])
+  }
+
+  @Test
+  func waitingRowsAreOneNetCount() {
+    let down = "\u{1B}[<65;40;12M"
+    var pending = TerminalProgramScroll.Pending()
+    #expect(pending.take() == nil)
+    pending.add(rows: 3, wheel: Self.wheelUp)
+    pending.add(rows: -1, wheel: down)
+    #expect(pending.take() == Self.wheelUp + Self.wheelUp)
+    #expect(pending.take() == nil)
+    // Back and forth to where it started: nothing to send.
+    pending.add(rows: 2, wheel: Self.wheelUp)
+    pending.add(rows: -2, wheel: down)
+    #expect(pending.take() == nil)
+    pending.add(rows: -1, wheel: down)
+    #expect(pending.take() == down)
+  }
+
+  @Test
+  func aStalledConnectionKeepsOnlySoManyRowsWaiting() {
+    var pending = TerminalProgramScroll.Pending()
+    for _ in 0..<100 { pending.add(rows: 24, wheel: "w") }
+    #expect(pending.take()?.count == TerminalProgramScroll.Pending.maxRows)
+  }
+
+  private func seatStore(
+    clock: TestClock<Duration>, typeBytes: @escaping @Sendable (String, Data) async throws -> Void
+  ) -> TestStoreOf<TerminalStreamFeature> {
+    var initial = TerminalStreamFeature.State(
+      paneID: "A", permission: .interactive, isConnected: true, screen: TerminalScreenModel(isRecording: true))
+    initial.phase = .live
+    initial.grid = .init(cols: 80, rows: 24)
+    initial.isAttached = true
+    initial.supportsSeats = true
+    initial.seat = .init(cols: 80, rows: 24)
+    let store = TestStore(initialState: initial) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+      $0.remoteClient.typeBytes = typeBytes
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    return store
+  }
+
+  @Test
+  func aSwipeIsTypedAtItsOwnPaceNotTheConnections() async {
+    let down = "\u{1B}[<65;40;12M"
+    let clock = TestClock()
+    let typed = LockIsolated<[Data]>([])
+    // A Mac that never answers: a slow connection at its worst.
+    let store = seatStore(clock: clock) { _, bytes in
+      typed.withValue { $0.append(bytes) }
+      try await Task.never()
+    }
+
+    // The first row leaves at once.
+    await store.send(.programScrolled(rows: 1, wheel: Self.wheelUp))
+    for _ in 0..<100 where typed.value.isEmpty { await Task.yield() }
+    #expect(typed.value == [Data(Self.wheelUp.utf8)])
+    #expect(store.state.outbox.isEmpty)
+
+    // Rows within the same frame wait for the next, as one net count.
+    await store.send(.programScrolled(rows: 2, wheel: Self.wheelUp))
+    await store.send(.programScrolled(rows: -1, wheel: down))
+    #expect(typed.value.count == 1)
+
+    // The next frame sends them, though the first call is unanswered.
+    await clock.advance(by: TerminalStreamFeature.programScrollPace)
+    await store.receive(\.programScrollPaceElapsed)
+    for _ in 0..<100 where typed.value.count < 2 { await Task.yield() }
+    #expect(typed.value == [Data(Self.wheelUp.utf8), Data(Self.wheelUp.utf8)])
+    await store.skipInFlightEffects()
+  }
+
+  @Test
+  func aStalledConnectionHoldsBackTheSwipe() async {
+    let clock = TestClock()
+    let calls = LockIsolated(0)
+    let store = seatStore(clock: clock) { _, _ in
+      calls.withValue { $0 += 1 }
+      try await Task.never()
+    }
+    for _ in 0..<TerminalStreamFeature.maxProgramScrollsInFlight {
+      await store.send(.programScrolled(rows: 1, wheel: Self.wheelUp))
+      await clock.advance(by: TerminalStreamFeature.programScrollPace)
+      await store.receive(\.programScrollPaceElapsed)
+    }
+    // Every call allowed is out and unanswered: the rest wait.
+    for _ in 0..<3 { await store.send(.programScrolled(rows: 1, wheel: Self.wheelUp)) }
+    for _ in 0..<100 { await Task.yield() }
+    #expect(calls.value == TerminalStreamFeature.maxProgramScrollsInFlight)
+    #expect(store.state.programScroll.rows == 3)
+    await store.skipInFlightEffects()
+  }
+
+  @Test
+  func aMacWithoutASeatTurnsTheNextSwipeIntoArrowKeys() async {
+    let clock = TestClock()
+    let store = seatStore(clock: clock) { _, _ in throw RemoteFailure(.unsupported, "no terminal seat") }
+    await store.send(.programScrolled(rows: 1, wheel: Self.wheelUp))
+    await store.receive(\.programScrollSent)
+    #expect(store.state.isSeatUnavailable)
+    await store.send(.programScrolled(rows: 2, wheel: Self.wheelUp))
+    #expect(store.state.outbox == Array(repeating: .press("ArrowUp"), count: 2))
+    await store.skipInFlightEffects()
+  }
+
+  @Test
+  func wheelReportsAreTypedOnlyThroughASeat() async {
+    let clock = TestClock()
+    var initial = TerminalStreamFeature.State(
+      paneID: "A", permission: .interactive, isConnected: true, screen: TerminalScreenModel(isRecording: true))
+    initial.phase = .live
+    initial.grid = .init(cols: 80, rows: 24)
+    initial.isAttached = true
+    let store = TestStore(initialState: initial) {
+      TerminalStreamFeature()
+    } withDependencies: {
+      $0.continuousClock = clock
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    // No seat: keys go through the Mac's surface, which strips escapes.
+    await store.send(.programScrolled(rows: 3, wheel: Self.wheelUp))
+    #expect(store.state.outbox == Array(repeating: .press("ArrowUp"), count: 3))
+  }
+
+  @Test
+  func readOnlyDevicesScrollNothing() async {
+    let initial = TerminalStreamFeature.State(
+      paneID: "A", permission: .readOnly, isConnected: true, screen: TerminalScreenModel(isRecording: true))
+    let store = TestStore(initialState: initial) { TerminalStreamFeature() }
+    await store.send(.programScrolled(rows: 3, wheel: nil))
+  }
+}

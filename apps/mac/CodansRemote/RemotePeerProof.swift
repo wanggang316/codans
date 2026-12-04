@@ -16,23 +16,33 @@ public struct RemotePeerProof: Codable, Equatable, Sendable {
   public let version: Int
   public let identity: String
   public let mac: Data
+  /// The `RemoteMux` version the client offers to speak on this
+  /// connection, or nil for a plain IPC connection. A server that does not
+  /// know the field ignores it, so a client offers only to a server whose
+  /// `HelloResponse.remoteMux` said it would answer.
+  public let mux: Int?
 
   private enum CodingKeys: String, CodingKey {
     case version = "v"
-    case identity, mac
+    case identity, mac, mux
   }
 
-  public init(identity: String, mac: Data, version: Int = RemotePeerProof.currentVersion) {
+  public init(
+    identity: String, mac: Data, version: Int = RemotePeerProof.currentVersion, mux: Int? = nil
+  ) {
     self.version = version
     self.identity = identity
     self.mac = mac
+    self.mux = mux
   }
 
   /// Proof for `credential` over the session's channel binding.
-  public static func make(credential: RemoteTLS.PSKCredential, channelBinding: Data) -> RemotePeerProof {
+  public static func make(
+    credential: RemoteTLS.PSKCredential, channelBinding: Data, mux: Int? = nil
+  ) -> RemotePeerProof {
     let code = HMAC<SHA256>.authenticationCode(
       for: channelBinding, using: SymmetricKey(data: credential.key))
-    return RemotePeerProof(identity: credential.identity, mac: Data(code))
+    return RemotePeerProof(identity: credential.identity, mac: Data(code), mux: mux)
   }
 
   /// Constant-time check against the key the server holds for `identity`.

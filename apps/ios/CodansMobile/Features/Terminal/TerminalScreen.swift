@@ -44,6 +44,9 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
   /// pans sideways, back on with a jump to the bottom.
   private var viewportFollowsCursor = true
   private var isCursorFollowQueued = false
+  /// This view's size when the software keyboard was last down: what the
+  /// seat's grid is measured from while the keyboard is up.
+  private var keyboardFreeSize: CGSize?
 
   /// Bitmap scale ceiling: a 200-column grid rasterized at 3× screen scale
   /// times a deep zoom would need a backing store of tens of megapixels.
@@ -59,6 +62,8 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     applyTheme()
     NotificationCenter.default.addObserver(
       self, selector: #selector(applyTheme), name: TerminalThemeStore.didChange, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(keyboardDidChange), name: SoftwareKeyboard.didChange, object: nil)
     addSubview(scrollView)
     scrollView.addSubview(container)
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
@@ -151,13 +156,36 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
   /// The grid that fills this view at the device's text size: the size a
   /// terminal seat asks the pane to take.
+  ///
+  /// The software keyboard does not count (D69): the grid is measured
+  /// from the view's height without it, and the viewport moves to the
+  /// cursor's rows instead. Resizing the pane each time the keyboard
+  /// comes and goes made a full-screen program redraw on both sides.
   private func reportSeatSize() {
     let cell = model.view.cellSize
     let scale = readableScale
     guard cell.width > 0, cell.height > 0, scale > 0 else { return }
     let cols = Int((bounds.width / (cell.width * scale)).rounded(.down))
-    let rows = Int((bounds.height / (cell.height * scale)).rounded(.down))
+    let rows = Int((measureSeatHeight() / (cell.height * scale)).rounded(.down))
     model.reportSeatSize(cols: cols, rows: rows)
+  }
+
+  /// This view's height with the software keyboard down.
+  private func measureSeatHeight() -> CGFloat {
+    guard SoftwareKeyboard.shared.isUp else {
+      keyboardFreeSize = bounds.size
+      return bounds.height
+    }
+    // What this view measured before the keyboard came up; a view first
+    // laid out under the keyboard, or since rotated, adds back the room
+    // the keyboard takes.
+    if let free = keyboardFreeSize, abs(free.width - bounds.width) < 0.5 { return max(free.height, bounds.height) }
+    return bounds.height + SoftwareKeyboard.shared.coveredHeight(in: window)
+  }
+
+  @objc private func keyboardDidChange() {
+    guard bounds.width > 0 else { return }
+    reportSeatSize()
   }
 
   /// A grid shorter than the screen sits at its bottom, so the prompt and
@@ -175,8 +203,22 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     max(-scrollView.contentInset.top, scrollView.contentSize.height - scrollView.bounds.height)
   }
 
+  /// Where the viewport rests while it follows the output: the grid's
+  /// bottom rows, or higher when the cursor is above them. A grid taller
+  /// than the view (the keyboard is up, or the grid is the Mac's) would
+  /// otherwise hide a prompt near the top of a cleared screen.
+  private var viewportLiveOffset: CGFloat {
+    let bottom = viewportBottomOffset
+    let viewport = scrollView.bounds.height
+    guard scrollView.contentSize.height > viewport + 1 else { return bottom }
+    let cellHeight = model.view.cellSize.height * scrollView.zoomScale
+    let cursorBottom = CGFloat(model.view.getTerminal().getCursorLocation().y + 1) * cellHeight
+    // Two rows stay visible under the cursor.
+    return min(bottom, max(0, cursorBottom + cellHeight * 2 - viewport))
+  }
+
   private func scrollViewportToBottom(animated: Bool) {
-    let offset = CGPoint(x: scrollView.contentOffset.x, y: viewportBottomOffset)
+    let offset = CGPoint(x: scrollView.contentOffset.x, y: viewportLiveOffset)
     guard abs(offset.y - scrollView.contentOffset.y) > 0.5 else { return }
     scrollView.setContentOffset(offset, animated: animated)
   }
@@ -208,15 +250,36 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     scrollView.contentOffset.x = target
   }
 
+  /// Keeps the cursor's row in view while the viewport follows the output.
+  private func followCursorRow() {
+    guard viewportFollowsBottom, !scrollView.isTracking, !scrollView.isZooming, !scrollView.isDecelerating else {
+      return
+    }
+    scrollViewportToBottom(animated: false)
+  }
+
   /// New output arrived: follow the cursor once per run loop turn, not per
   /// frame of bytes.
   func outputDidArrive() {
     guard !isCursorFollowQueued else { return }
     isCursorFollowQueued = true
     DispatchQueue.main.async { [weak self] in
-      self?.isCursorFollowQueued = false
-      self?.followCursor()
+      guard let self else { return }
+      self.isCursorFollowQueued = false
+      guard self.cursorIsAtRest else { return }
+      self.followCursorRow()
+      self.followCursor()
     }
+  }
+
+  /// Whether the cursor is where the program means it to be. A stream
+  /// frame can end in the middle of a redraw, with the cursor wherever the
+  /// program was drawing: following it there moves the viewport away and
+  /// back, which shows as a shake while a swipe makes the program redraw
+  /// many times a second. A synchronized update (DEC 2026) that is still
+  /// open is such a redraw, and SwiftTerm has not drawn it yet either.
+  private var cursorIsAtRest: Bool {
+    !model.view.isScrollingProgram && !model.view.getTerminal().synchronizedOutputActive
   }
 
   /// Rasterizes at the size the grid is shown at, never finer: drawing a
@@ -284,7 +347,7 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     // Only the user's scrolling changes what the viewport follows;
     // programmatic moves (refit, jump, cursor) keep the current choice.
     guard scrollView.isTracking || scrollView.isDecelerating else { return }
-    viewportFollowsBottom = scrollView.contentOffset.y >= viewportBottomOffset - 2
+    viewportFollowsBottom = scrollView.contentOffset.y >= viewportLiveOffset - 2
     if scrollView.panGestureRecognizer.translation(in: scrollView).x != 0 { viewportFollowsCursor = false }
     publishFollowing()
   }
@@ -295,6 +358,55 @@ final class TerminalHostView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     _ gestureRecognizer: UIGestureRecognizer,
     shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
   ) -> Bool { true }
+}
+
+/// Whether the software keyboard is up, for every terminal on screen.
+///
+/// Shared because a terminal first laid out while the keyboard is up (the
+/// user switched panes) never saw it come up.
+@MainActor
+final class SoftwareKeyboard {
+  static let shared = SoftwareKeyboard()
+  /// Posted after `isUp` or the keyboard's frame changed.
+  static let didChange = Notification.Name("SoftwareKeyboard.didChange")
+
+  private(set) var isUp = false
+  /// The keyboard's frame on screen, while it is up.
+  private var frame: CGRect = .zero
+
+  private init() {
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(willShow), name: UIResponder.keyboardWillShowNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(didHide), name: UIResponder.keyboardDidHideNotification, object: nil)
+  }
+
+  /// Starts watching the keyboard. Called at launch, before any shows.
+  static func startTracking() { _ = shared }
+
+  /// How much of a keyboard-avoiding layout the keyboard takes away: its
+  /// height above the bottom safe area, which the layout leaves free
+  /// anyway.
+  func coveredHeight(in window: UIWindow?) -> CGFloat {
+    guard isUp, let window else { return 0 }
+    guard let screen = window.windowScene?.screen else { return 0 }
+    let overlap = window.convert(frame, from: screen.coordinateSpace).intersection(window.bounds)
+    guard !overlap.isNull else { return 0 }
+    return max(0, overlap.height - window.safeAreaInsets.bottom)
+  }
+
+  @objc private func willShow(_ notification: Notification) {
+    frame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
+    isUp = true
+    NotificationCenter.default.post(name: Self.didChange, object: nil)
+  }
+
+  @objc private func didHide() {
+    isUp = false
+    frame = .zero
+    NotificationCenter.default.post(name: Self.didChange, object: nil)
+  }
 }
 
 /// The terminal's text size on screen, in points: what a pinch sets and

@@ -245,6 +245,8 @@ public final class MethodRouter {
     case .hierarchyDescribeWorktree: return await h.describeWorktree(request.params)
     case .hierarchyDescribeTab: return await h.describeTab(request.params)
     case .hierarchyDescribePane: return await h.describePane(request.params)
+    case .hierarchyWorktreeOptions: return await h.worktreeOptions(request.params)
+    case .hierarchyListFiles: return await h.listFiles(request.params)
     case .hierarchyResolveAlias: return await h.resolveAlias(request.params, peerPID: peerPID)
     default: return nil
     }
@@ -281,6 +283,8 @@ public final class MethodRouter {
     switch request.method {
     case .hierarchyRenameProject: return await h.renameProject(request.params)
     case .hierarchyRenameWorktree: return await h.renameWorktree(request.params)
+    case .hierarchySetWorktreePinned: return await h.setWorktreePinned(request.params)
+    case .hierarchyArchiveWorktree: return await h.archiveWorktree(request.params)
     case .hierarchyRenameTab: return await h.renameTab(request.params)
     case .hierarchyPruneWorktrees: return await h.pruneWorktrees(request.params)
     case .hierarchySplitPane: return await h.splitPane(request.params)
@@ -390,6 +394,10 @@ public final class MethodRouter {
     switch request.method {
     case .agentListProfiles:
       return Self.projectOutcome { h.listProfiles() }
+    case .agentListSkills:
+      return await Self.asyncOutcome {
+        try await h.listSkills(request.params.decoded(as: IPC.AgentSkillsRequest.self))
+      }
     case .agentLaunch:
       return await Self.asyncOutcome {
         try await h.launch(request.params.decoded(as: IPC.AgentLaunchRequest.self))

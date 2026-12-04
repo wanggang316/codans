@@ -171,6 +171,64 @@ struct RemoteGatewayServerTests {
     try await expectLiveStreamEnds { gateway, _, _ in gateway.setEnabled(false) }
   }
 
+  /// One multiplexed connection carries a unary client and a live event
+  /// stream side by side, and revoking the device ends both (D73).
+  @Test(.timeLimit(.minutes(1)))
+  func multiplexedSessionCarriesControlAndEventsOnOneConnection() async throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let hub = EventHub(
+      sources: EventHub.Sources(
+        hierarchy: { IPC.HierarchySummary(projects: [], selectedProjectID: nil) },
+        agents: { [] }
+      ))
+    let router = MethodRouter(
+      systemHandlers: SystemHandlers(versions: .init(server: "1", appBundle: "1")), eventHub: hub)
+    let gateway = RemoteGatewayServer(
+      router: router, devices: store, environment: [:], hostName: "Test", scope: .loopback)
+    defer { gateway.setEnabled(false) }
+
+    gateway.setEnabled(true)
+    let payload = try gateway.pairNewDevice()
+    let port = try await Self.waitUntilListening(gateway)
+    let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
+    let hello = HelloRequest(clientVersion: "1", clientBinary: "test")
+
+    // A plain connection learns that the gateway multiplexes.
+    let plain = try await RemoteRPCClient.connect(to: endpoint, credential: payload.credential, hello: hello)
+    #expect(await plain.serverHello?.remoteMux == RemoteMux.version)
+    await plain.close()
+
+    let mux = try await RemoteMuxConnection.connect(to: endpoint, credential: payload.credential)
+    let control = try await mux.openClient(hello: hello)
+    let events = try await mux.openClient(hello: hello)
+    #expect(await events.serverHello?.remotePermission == .readOnly)
+    let frames = try await events.subscribe(
+      .eventsSubscribe, params: IPC.EventsSubscribeRequest(), as: IPC.EventFrame.self)
+    var iterator = frames.makeAsyncIterator()
+    let first = try await iterator.next()
+    guard case .snapshot = first?.payload else {
+      Issue.record("expected a snapshot first, got \(String(describing: first))")
+      return
+    }
+    // Unary calls are answered while the stream is open on the same
+    // connection, and the tier applies per channel.
+    _ = try await control.callRaw(.systemPing, params: [String: String]())
+    #expect(await Self.errorCode(control, .terminalSendInput) == "forbidden")
+    #expect(gateway.connectedDeviceIDs == [payload.deviceID])
+
+    store.revoke(payload.deviceID)
+    do {
+      while try await iterator.next() != nil {}
+    } catch {}
+    for _ in 0..<250 where await mux.isOpen {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await !mux.isOpen)
+    #expect(gateway.connectedDeviceIDs.isEmpty)
+  }
+
   /// Subscribes over a real TLS connection, reads the snapshot, applies
   /// `end`, and requires the stream to finish rather than hang.
   private func expectLiveStreamEnds(
@@ -230,6 +288,57 @@ struct RemoteGatewayServerTests {
     _ = try store.beginPairing()
     gateway.setEnabled(true)
     #expect(gateway.status == .forcedOff)
+  }
+
+  /// The Mac is kept awake only while all three hold: remote access is on,
+  /// the switch is on, and a device is paired. Each begin is ended once.
+  @Test
+  func keepsTheMacAwakeOnlyWhileADeviceCouldConnect() throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let log = SleepBlockerLog()
+    let gateway = Self.makeGateway(store: store, sleepBlocker: log.blocker)
+    defer { gateway.setEnabled(false) }
+
+    gateway.setKeepsAwake(true)
+    #expect(!gateway.isKeepingAwake)
+    gateway.setEnabled(true)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events.isEmpty)
+
+    let payload = try gateway.pairNewDevice()
+    #expect(gateway.isKeepingAwake)
+    #expect(log.events == ["begin"])
+
+    gateway.setKeepsAwake(true)
+    #expect(log.events == ["begin"])
+    gateway.setKeepsAwake(false)
+    #expect(!gateway.isKeepingAwake)
+    gateway.setKeepsAwake(true)
+    #expect(log.events == ["begin", "end", "begin"])
+
+    store.revoke(payload.deviceID)
+    #expect(!gateway.isKeepingAwake)
+    _ = try gateway.pairNewDevice()
+    gateway.setEnabled(false)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events == ["begin", "end", "begin", "end", "begin", "end"])
+  }
+
+  @Test
+  func keepAwakeIsIgnoredWhileTheGatewayIsForcedOff() throws {
+    let dir = try Self.makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = PairedDeviceStore(fileURL: dir.appendingPathComponent("d.json"), keys: InMemoryRemoteKeyStore())
+    let log = SleepBlockerLog()
+    let gateway = Self.makeGateway(
+      store: store, environment: ["CODANS_REMOTE_DISABLED": "1"], sleepBlocker: log.blocker)
+    _ = try store.beginPairing()
+    gateway.setKeepsAwake(true)
+    gateway.setEnabled(true)
+    #expect(!gateway.isKeepingAwake)
+    #expect(log.events.isEmpty)
   }
 
   @Test
@@ -301,11 +410,20 @@ struct RemoteGatewayServerTests {
 
   private static func makeGateway(
     store: PairedDeviceStore,
-    environment: [String: String] = [:]
+    environment: [String: String] = [:],
+    sleepBlocker: SystemSleepBlocker = SystemSleepBlocker(begin: {}, end: {})
   ) -> RemoteGatewayServer {
     RemoteGatewayServer(
       router: makeRouter(), devices: store, environment: environment, hostName: "Test", scope: .loopback,
-      relaySecrets: InMemoryRelaySecretStore(secret: Data(repeating: 7, count: 32)))
+      relaySecrets: InMemoryRelaySecretStore(secret: Data(repeating: 7, count: 32)), sleepBlocker: sleepBlocker)
+  }
+
+  @MainActor
+  private final class SleepBlockerLog {
+    var events: [String] = []
+    var blocker: SystemSleepBlocker {
+      SystemSleepBlocker(begin: { self.events.append("begin") }, end: { self.events.append("end") })
+    }
   }
 
   private static func waitUntilListening(_ gateway: RemoteGatewayServer) async throws -> NWEndpoint.Port {

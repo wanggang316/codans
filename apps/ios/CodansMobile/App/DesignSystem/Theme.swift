@@ -56,6 +56,8 @@ extension Color {
   /// An agent or the connection is doing its job.
   static let working = Color(light: UIColor(rgb: 0x1E9E5A), dark: UIColor(rgb: 0x3DD68C))
   static let failure = Color(light: UIColor(rgb: 0xD93025), dark: UIColor(rgb: 0xFF6259))
+  /// A merged Pull Request.
+  static let merged = Color(light: UIColor(rgb: 0x8250DF), dark: UIColor(rgb: 0xA371F7))
   static let offline = Color(light: UIColor(white: 0.62, alpha: 1), dark: UIColor(white: 0.45, alpha: 1))
 
   /// The provider is resolved on SwiftUI's render thread (sheets resolve

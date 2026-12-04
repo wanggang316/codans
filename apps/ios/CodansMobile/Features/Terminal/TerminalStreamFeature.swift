@@ -18,11 +18,13 @@ import Foundation
 ///
 /// Seat: from a Mac that supports it (protocol minor 4) an interactive
 /// device attaches with its own grid, so the Mac opens a terminal seat for
-/// it at the pane's session and the pane takes this device's size at once:
-/// the device someone opened the pane on is the one in use. The Mac takes
-/// the pane back when someone types or takes over there; the pane then
-/// shows the Mac's grid under an in-use notice until this device takes
-/// over again, by its button or by typing. Keys go through the seat as
+/// it at the pane's session. A pane nobody can see on the Mac takes this
+/// device's size at once; one that is on screen there keeps the Mac's
+/// layout until this device types or asks to fit it (D68), so looking at
+/// a pane on the phone does not disturb the Mac. The Mac takes the pane
+/// back when someone types or takes over there; the pane then shows the
+/// Mac's grid under an in-use notice until this device takes over again,
+/// by its button or by typing. Keys go through the seat as
 /// bytes this device encodes from its own emulator's modes, which also
 /// works for a pane not open on the Mac.
 @Reducer
@@ -62,10 +64,21 @@ struct TerminalStreamFeature {
     /// does the pane's grid differs from `seat` without the Mac having
     /// taken the pane, so the in-use notice stays away.
     var isSeatSizePending = false
+    /// The pane has been at this device's size since the stream opened.
+    /// Until then a pane at the Mac's size is one this device only looks
+    /// at, not one the Mac took from it.
+    var hasHeldPaneSize = false
 
     var outbox: [IPC.TerminalInputEvent] = []
     var isFlushScheduled = false
     var isSending = false
+    /// Wheel reports of a swipe over a full-screen program that have not
+    /// left yet. They do not go through `outbox`: see `sendProgramScroll`.
+    var programScroll = TerminalProgramScroll.Pending()
+    /// A scroll call left less than `programScrollPace` ago.
+    var isProgramScrollPaced = false
+    /// Scroll calls the Mac has not answered yet.
+    var programScrollsInFlight = 0
     var modifiers = ModifierLatch()
     var composeDraft = ""
     /// Compose text queued or in flight, restored into the draft if its
@@ -120,15 +133,24 @@ struct TerminalStreamFeature {
     /// keyboard coming up does not blink it off and on.
     var holdsPaneSize: Bool { isFittedToDevice || isSeatSizePending }
 
-    /// The Mac has the pane at its size although this device has a seat:
-    /// someone typed or took over there. The pane shows the Mac's grid
-    /// under the in-use notice until this device takes over again.
-    var isInUseOnMac: Bool {
+    /// The pane is at another size than this device's, and not on its way
+    /// to this device's.
+    private var isAtMacSize: Bool {
       guard typesThroughSeat, isAttachedWithSeat, phase == .live, !isSeatSizePending, let seat, let grid else {
         return false
       }
       return grid != seat
     }
+
+    /// The Mac took the pane back from this device: someone typed or took
+    /// over there. The pane shows the Mac's grid under the in-use notice
+    /// until this device takes over again.
+    var isInUseOnMac: Bool { isAtMacSize && hasHeldPaneSize }
+
+    /// This device opened the pane and has not typed in it: it shows the
+    /// Mac's layout, as it is on the Mac, until a key or Fit takes it
+    /// over (D68).
+    var isShowingMacLayout: Bool { isAtMacSize && !hasHeldPaneSize }
 
     /// Keys go out only over a live connection to a pane still running.
     var canSendInput: Bool {
@@ -223,6 +245,13 @@ struct TerminalStreamFeature {
     case keyPressed(code: String, mods: IPC.TerminalKeyModifiers)
     /// Events sent exactly as given (shortcut panel, paste).
     case eventsRequested([IPC.TerminalInputEvent])
+    /// A swipe over a full-screen program crossed `rows` rows, positive
+    /// toward earlier content; `wheel` is one wheel report for that
+    /// direction when the program tracks the mouse.
+    case programScrolled(rows: Int, wheel: String?)
+    case programScrollPaceElapsed
+    /// A scroll call was answered; with the failure when it failed.
+    case programScrollSent(RemoteFailure?)
     case modifierTapped(ModifierLatch.Modifier)
     case composeSubmitted(pressEnter: Bool)
     case flush
@@ -245,6 +274,8 @@ struct TerminalStreamFeature {
     case retry(UUID)
     case flush(UUID)
     case send(UUID)
+    case programScroll(UUID)
+    case programScrollPace(UUID)
     case toast(UUID)
     case seatWait(UUID)
     case seatSize(UUID)
@@ -254,6 +285,13 @@ struct TerminalStreamFeature {
 
   /// How long typed keys wait to share one `terminal.sendEvents` call.
   nonisolated static let flushDelay: Duration = .milliseconds(8)
+  /// The least time between two scroll calls: one per frame of a 60 Hz
+  /// display, which is as often as the program's redraw can be seen.
+  nonisolated static let programScrollPace: Duration = .milliseconds(16)
+  /// Scroll calls sent before the Mac answered the first of them. Enough
+  /// to keep the pace over a relayed connection, and few enough that a
+  /// stalled one holds back the rest.
+  nonisolated static let maxProgramScrollsInFlight = 4
   nonisolated static let toastDuration: Duration = .milliseconds(2500)
   /// Stream attempts retried before the pane shows as failed.
   nonisolated static let maxAttachRetries = 3
@@ -405,7 +443,13 @@ struct TerminalStreamFeature {
         // The Mac had no seat for this pane (an older daemon, say): send the
         // same keys the old way, once, at once.
         state.isSeatUnavailable = true
-        state.outbox.insert(contentsOf: batch, at: 0)
+        // Wheel reports are escape sequences typed as text; the Mac's
+        // surface would strip the escape and type the rest.
+        let retried = batch.filter { event in
+          if case .text(let text) = event { return !text.hasPrefix("\u{1B}") }
+          return true
+        }
+        state.outbox.insert(contentsOf: retried, at: 0)
         return .send(.flush)
 
       case .connectionChanged(let isConnected):
@@ -420,6 +464,9 @@ struct TerminalStreamFeature {
         state.outbox.removeAll()
         state.isFlushScheduled = false
         state.isSending = false
+        state.programScroll.clear()
+        state.isProgramScrollPaced = false
+        state.programScrollsInFlight = 0
         state.modifiers.clear()
         state.isTakingOver = false
         state.isSeatSizePending = false
@@ -431,6 +478,8 @@ struct TerminalStreamFeature {
           .cancel(id: CancelID.retry(state.instance)),
           .cancel(id: CancelID.flush(state.instance)),
           .cancel(id: CancelID.send(state.instance)),
+          .cancel(id: CancelID.programScroll(state.instance)),
+          .cancel(id: CancelID.programScrollPace(state.instance)),
           .cancel(id: CancelID.takeOver(state.instance)),
           .cancel(id: CancelID.seatSizePending(state.instance))
         )
@@ -489,6 +538,31 @@ struct TerminalStreamFeature {
       case .eventsRequested(let events):
         guard state.canSendInput, !events.isEmpty else { return .none }
         return enqueue(events, &state)
+
+      case .programScrolled(let rows, let wheel):
+        guard state.canSendInput else { return .none }
+        // A wheel report is raw bytes, which only a seat types; through the
+        // Mac's surface the swipe is arrow keys.
+        if state.typesThroughSeat, let wheel {
+          state.programScroll.add(rows: rows, wheel: wheel)
+          return sendProgramScroll(&state)
+        }
+        let events = TerminalProgramScroll.events(rows: rows, wheel: nil)
+        guard !events.isEmpty else { return .none }
+        return enqueue(events, &state)
+
+      case .programScrollPaceElapsed:
+        state.isProgramScrollPaced = false
+        return sendProgramScroll(&state)
+
+      case .programScrollSent(let failure):
+        state.programScrollsInFlight = max(0, state.programScrollsInFlight - 1)
+        guard let failure else { return sendProgramScroll(&state) }
+        // A swipe is not worth a toast, and its rows are not worth sending
+        // late. Without a seat the next swipe is arrow keys.
+        state.programScroll.clear()
+        if failure.kind == .unsupported { state.isSeatUnavailable = true }
+        return .none
 
       case .modifierTapped(let modifier):
         guard state.canSendInput else { return .none }
@@ -631,7 +705,11 @@ struct TerminalStreamFeature {
     guard state.isConnected else { return .none }
     if case .exited = state.phase { return .none }
     state.isAttached = true
+    // A stream that dropped while the pane was this device's takes it
+    // straight back: the user was typing here.
+    let reclaims = state.holdsPaneSize
     state.isSeatSizePending = false
+    state.hasHeldPaneSize = reclaims
     if state.grid == nil {
       state.phase = .connecting
     } else if state.phase != .live {
@@ -641,11 +719,9 @@ struct TerminalStreamFeature {
     let paneID = state.paneID
     let seat = state.typesThroughSeat ? state.seat.map { IPC.TerminalGridSize(cols: $0.cols, rows: $0.rows) } : nil
     state.isAttachedWithSeat = seat != nil
+    let claim: IPC.TerminalSizeClaim? = seat == nil ? nil : reclaims ? .now : .auto
     return .run { send in
-      // `.now`: opening the pane here is using it here, so it takes this
-      // device's size at once. The Mac shows an in-use notice meanwhile
-      // and takes the pane back when someone types or takes over there.
-      let frames = try await attachStream(paneID, seat, seat == nil ? nil : .now)
+      let frames = try await attachStream(paneID, seat, claim)
       for try await frame in frames {
         await send(.frameReceived(frame))
       }
@@ -692,6 +768,7 @@ struct TerminalStreamFeature {
   /// pane's grid is this device's.
   private func sizeSettled(_ state: inout State) -> Effect<Action> {
     guard state.isFittedToDevice else { return .none }
+    state.hasHeldPaneSize = true
     var effects: [Effect<Action>] = []
     if state.isTakingOver {
       state.isTakingOver = false
@@ -729,6 +806,43 @@ struct TerminalStreamFeature {
       await send(.seatInputFailed(batch, RemoteFailure(error)))
     }
     .cancellable(id: CancelID.send(instance))
+  }
+
+  /// Types the waiting wheel reports, at most once per `programScrollPace`
+  /// and without waiting for the Mac's answer to the call before.
+  ///
+  /// Keys wait for that answer, which keeps them in order. A swipe sends
+  /// many calls a second, and waiting made their pace the connection's
+  /// round trip: through the relay the program scrolled a few times a
+  /// second, several rows at a jump. Wheel reports need no order (see
+  /// `TerminalProgramScroll.Pending`), so they leave at the finger's pace
+  /// and only the delay is the connection's.
+  private func sendProgramScroll(_ state: inout State) -> Effect<Action> {
+    guard state.canSendInput else {
+      state.programScroll.clear()
+      return .none
+    }
+    guard !state.isProgramScrollPaced, state.programScrollsInFlight < Self.maxProgramScrollsInFlight,
+      let reports = state.programScroll.take()
+    else { return .none }
+    state.isProgramScrollPaced = true
+    state.programScrollsInFlight += 1
+    let typeBytes = remoteClient.typeBytes
+    let paneID = state.paneID
+    return .merge(
+      .run { [clock] send in
+        try await clock.sleep(for: Self.programScrollPace)
+        await send(.programScrollPaceElapsed)
+      }
+      .cancellable(id: CancelID.programScrollPace(state.instance), cancelInFlight: true),
+      .run { send in
+        try await typeBytes(paneID, Data(reports.utf8))
+        await send(.programScrollSent(nil))
+      } catch: { error, send in
+        await send(.programScrollSent(RemoteFailure(error)))
+      }
+      .cancellable(id: CancelID.programScroll(state.instance))
+    )
   }
 
   private func enqueue(_ events: [IPC.TerminalInputEvent], _ state: inout State) -> Effect<Action> {

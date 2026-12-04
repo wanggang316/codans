@@ -56,6 +56,9 @@ struct TerminalKeyBar: View {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 4) {
           DPad { actions.key($0) }
+          // Beside the arrows: a prompt is answered by moving to an option
+          // and pressing Return, with the keyboard down so it stays in view.
+          KeyCap("⏎") { actions.key("Enter") }
           ForEach(["~", "|", "/", "\\", "-", "_"], id: \.self) { symbol in
             KeyCap(symbol, monospaced: true) { actions.text(symbol) }
           }
@@ -155,7 +158,9 @@ private struct KeyCap: View {
     Button(action: fire) {
       Text(title)
         .font(
-          monospaced ? .system(size: 17, weight: .regular, design: .monospaced) : .system(size: 13, weight: .medium)
+          monospaced
+            ? .system(size: 17, weight: .regular, design: .monospaced)
+            : .system(size: title == "⏎" ? 16 : 13, weight: .medium)
         )
         .modifier(KeyCapStyle())
     }
@@ -180,7 +185,7 @@ private struct KeyCap: View {
       repeatTask = nil
     }
     .accessibilityLabel(Self.spokenName(title))
-    .accessibilityIdentifier("key-\(title)")
+    .accessibilityIdentifier(title == "⏎" ? "key-return" : "key-\(title)")
   }
 
   private func fire() {
@@ -192,6 +197,7 @@ private struct KeyCap: View {
     switch title {
     case "esc": return "Escape"
     case "tab": return "Tab"
+    case "⏎": return "Return"
     case "⇧tab": return "Shift Tab"
     case "pgup": return "Page Up"
     case "pgdn": return "Page Down"

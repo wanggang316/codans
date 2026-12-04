@@ -42,7 +42,7 @@ final class HierarchyHandlers {
   // internal rather than private for that reason only.
   let manager: HierarchyManager
   let envProvider: @MainActor (ProjectID) -> [String: String]
-  private let settingsProvider: @MainActor () -> Settings
+  let settingsProvider: @MainActor () -> Settings
   /// Closure that sends `.kill` to the zmx daemon backing `paneID` and
   /// waits for its control socket to disappear. Returns once the daemon
   /// is gone or the bounded timeout elapses. Injected so handlers stay
@@ -97,6 +97,10 @@ final class HierarchyHandlers {
   /// dropped — for `deleteFromDisk`. Returns the client's non-fatal
   /// warning. `nil` makes `deleteFromDisk` unsupported (tests, harness).
   private let worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)?
+  /// The sidebar's Archive flow (`WorktreeArchiveLifecycle`): run scripts
+  /// stopped, the project's archive script run, the worktree hidden. `nil`
+  /// makes `hierarchy.archiveWorktree` unsupported (tests, harness).
+  let worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)?
   /// `git worktree prune` for a repository root, returning how many stale
   /// registrations went away — the sidebar's Prune Worktrees. `nil` makes
   /// `hierarchy.pruneWorktrees` unsupported (tests, harness).
@@ -105,6 +109,9 @@ final class HierarchyHandlers {
   /// for `hierarchy.createWorktree`'s `agentProfile` / `agent`. `nil` makes
   /// those params unsupported (tests, harness).
   private let agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)?
+  /// The branches of a repository root, for `hierarchy.worktreeOptions`.
+  /// `nil` makes the method answer with empty lists (tests, harness).
+  let worktreeBranches: (@MainActor @Sendable (URL) async -> WorktreeBranches)?
   private let logger = Logger(subsystem: "com.gumpw.codans.ipc", category: "hierarchy")
 
   init(
@@ -122,8 +129,10 @@ final class HierarchyHandlers {
     worktreeCreator: (@MainActor @Sendable (CreateWorktreeSpec) async throws -> URL)? = nil,
     defaultBaseRef: @escaping @MainActor (URL) async -> String? = { _ in nil },
     worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)? = nil,
+    worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)? = nil,
     worktreePruner: (@MainActor @Sendable (URL) async throws -> Int)? = nil,
-    agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)? = nil
+    agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)? = nil,
+    worktreeBranches: (@MainActor @Sendable (URL) async -> WorktreeBranches)? = nil
   ) {
     self.manager = manager
     self.handleRegistry = handleRegistry
@@ -139,8 +148,10 @@ final class HierarchyHandlers {
     self.worktreeCreator = worktreeCreator
     self.defaultBaseRef = defaultBaseRef
     self.worktreeRemover = worktreeRemover
+    self.worktreeArchiver = worktreeArchiver
     self.worktreePruner = worktreePruner
     self.agentLauncher = agentLauncher
+    self.worktreeBranches = worktreeBranches
   }
 
   // MARK: - Error mapping
@@ -557,12 +568,21 @@ final class HierarchyHandlers {
     /// Agent token (claude, codex, …) narrowing or standing in for
     /// `agentProfile`.
     public let agent: String?
+    /// Overrides of the project's fetch / copy settings for this worktree,
+    /// the New Worktree form's switches. Absent ⇒ the settings apply.
+    public let fetchOrigin: Bool?
+    public let copyIgnored: Bool?
+    public let copyUntracked: Bool?
 
     public init(
       projectID: ProjectID, name: String, path: String?, branch: String?,
       reuseExisting: Bool?, baseRef: String? = nil,
-      agentProfile: String? = nil, agent: String? = nil
+      agentProfile: String? = nil, agent: String? = nil,
+      fetchOrigin: Bool? = nil, copyIgnored: Bool? = nil, copyUntracked: Bool? = nil
     ) {
+      self.fetchOrigin = fetchOrigin
+      self.copyIgnored = copyIgnored
+      self.copyUntracked = copyUntracked
       self.projectID = projectID
       self.name = name
       self.path = path
@@ -791,9 +811,10 @@ final class HierarchyHandlers {
       baseDirectory: target.deletingLastPathComponent(),
       name: branch,
       baseRef: baseRef,
-      fetchOrigin: projectGit?.fetchRemoteOnWorktreeCreate ?? worktree.fetchRemoteOnCreate,
-      copyIgnored: projectGit?.copyIgnoredOnWorktreeCreate ?? worktree.copyIgnoredOnCreate,
-      copyUntracked: projectGit?.copyUntrackedOnWorktreeCreate ?? worktree.copyUntrackedOnCreate,
+      fetchOrigin: req.fetchOrigin ?? projectGit?.fetchRemoteOnWorktreeCreate ?? worktree.fetchRemoteOnCreate,
+      copyIgnored: req.copyIgnored ?? projectGit?.copyIgnoredOnWorktreeCreate ?? worktree.copyIgnoredOnCreate,
+      copyUntracked: req.copyUntracked ?? projectGit?.copyUntrackedOnWorktreeCreate
+        ?? worktree.copyUntrackedOnCreate,
       setupCommand: projectGit?.createScript?.command,
       pathOverride: target
     )

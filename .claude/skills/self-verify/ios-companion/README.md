@@ -56,6 +56,23 @@ TEST_RUNNER_CODANS_RELAY_TEST_URL=ws://127.0.0.1:3050 xcodebuild test -workspace
   -scheme Codans -destination 'platform=macOS' -only-testing:CodansTests/RelayEndToEndTests
 ```
 
+## Driving the app by hand
+
+`InteractiveDriverUITests/testDrive` is a command loop for exploring the
+app from a shell instead of scripting a case. It reads one command per
+`<n>.cmd` file in `CODANS_DRIVE_DIR` and writes the result to `<n>.out`:
+launch, open a pairing link, tap by identifier, label or position, long
+press, swipe, type, rotate, take a screenshot, dump the accessibility tree.
+The commands are listed at the top of the test. It skips itself without
+`CODANS_DRIVE_DIR`.
+
+```bash
+TEST_RUNNER_CODANS_DRIVE_DIR=/tmp/drive xcodebuild -workspace apps/ios/CodansMobile.xcworkspace \
+  -scheme CodansMobile -skipPackagePluginValidation -destination 'platform=iOS Simulator,id=<UDID>' \
+  test -only-testing:CodansMobileUITests/InteractiveDriverUITests/testDrive &
+echo 'launch env=CODANS_FORCE_KEY_BAR=1' >/tmp/drive/1.cmd    # then 2.cmd, 3.cmd, …
+```
+
 ## Isolation
 
 - The instance gets a private config dir, zmx cache, socket and worktrees

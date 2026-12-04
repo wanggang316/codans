@@ -169,6 +169,11 @@ final class SettingsStore {
     scheduleSave()
   }
 
+  func setRemoteKeepsAwake(_ keepsAwake: Bool) {
+    settings.remoteAccess.keepsAwake = keepsAwake
+    scheduleSave()
+  }
+
   /// Workflow bindings / trust / enablement. Written by the workflow
   /// engine (remembered bindings), the Settings pane, and the trust prompt.
   func mutateWorkflows(_ transform: (inout WorkflowSettings) -> Void) {

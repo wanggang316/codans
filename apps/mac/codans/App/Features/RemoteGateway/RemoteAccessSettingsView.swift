@@ -54,6 +54,21 @@ struct RemoteAccessSettingsView: View {
         .foregroundStyle(.secondary)
       }
 
+      Section {
+        Toggle("Keep this Mac awake for paired devices", isOn: keepsAwakeBinding)
+          .disabled(!settingsStore.settings.remoteAccess.enabled || (gateway?.isForcedOff ?? false))
+        if let gateway, settingsStore.settings.remoteAccess.enabled, settingsStore.settings.remoteAccess.keepsAwake {
+          LabeledContent("Status", value: gateway.isKeepingAwake ? "Staying awake" : "Waiting for a paired device")
+        }
+      } footer: {
+        Text(
+          "A sleeping Mac cannot be reached from your devices. While this is on and a device is paired, "
+            + "the Mac does not go to sleep by itself. The display can still sleep, and closing the lid "
+            + "or choosing Sleep still puts the Mac to sleep."
+        )
+        .foregroundStyle(.secondary)
+      }
+
       if let gateway {
         Section("Pair a Device") {
           pairingSection(gateway)
@@ -189,6 +204,16 @@ struct RemoteAccessSettingsView: View {
       set: { allowed in
         settingsStore.setRemoteRelayAllowed(allowed)
         gateway?.setRelayAllowed(allowed)
+      }
+    )
+  }
+
+  private var keepsAwakeBinding: Binding<Bool> {
+    Binding(
+      get: { settingsStore.settings.remoteAccess.keepsAwake },
+      set: { keepsAwake in
+        settingsStore.setRemoteKeepsAwake(keepsAwake)
+        gateway?.setKeepsAwake(keepsAwake)
       }
     )
   }

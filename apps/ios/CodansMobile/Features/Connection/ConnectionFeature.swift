@@ -20,7 +20,12 @@ import os
 ///   snapshot, and only `live` reports the Mac as connected.
 /// - Each connecting phase has its own timeout and a whole attempt has
 ///   `attemptDeadline`; failures back off with jitter up to 30 s.
-/// - While in the foreground, any network path change reconnects at once.
+/// - A network path change in the foreground reconnects at once, except
+///   that a live LAN session is first asked whether it still answers.
+/// - A LAN attempt that fails for any reason the relay could get around
+///   goes on through the relay when the pairing knows one.
+/// - A live relayed session keeps asking whether the Mac answers on the
+///   local network, and moves back to it once it does.
 /// - Going to the background keeps the connection for `backgroundGrace`
 ///   under a background task, so a quick app switch resumes instantly.
 /// - `refusalLimit` TLS refusals without a successful handshake in between
@@ -155,6 +160,8 @@ struct ConnectionFeature {
     /// Retry / Reconnect Now: a fresh attempt with the counters reset.
     case connectTapped
     case gatewayResolved
+    /// The LAN did not work out and the attempt goes on through the relay.
+    case relayFallbackStarted
     case sessionOpened(RemoteSessionInfo)
     case eventReceived(IPC.EventFrame)
     case sessionEnded(RemoteFailure)
@@ -163,6 +170,11 @@ struct ConnectionFeature {
     case attemptDeadlinePassed
     case retryTimerFired
     case networkPathChanged(NetworkPathClient.Path)
+    /// The live session stopped answering after a network path change.
+    case pathProbeFailed
+    /// The Mac answered on the local network while the session runs
+    /// through the relay.
+    case lanBecameReachable
     case backgroundGraceEnded
     /// The active Mac's cached workspace was shown.
     case cacheRestored(CachedWorkspace)
@@ -191,6 +203,8 @@ struct ConnectionFeature {
     case phaseTimer
     case deadline
     case backgroundGrace
+    case pathProbe
+    case lanProbe
   }
 
   /// A whole attempt, from browsing to the first snapshot.
@@ -205,6 +219,12 @@ struct ConnectionFeature {
   nonisolated static let syncTimeout: Duration = .seconds(8)
   nonisolated static let backgroundGrace: Duration = .seconds(25)
   nonisolated static let refusalLimit = 3
+  /// How often a live relayed session looks for the Mac on the local
+  /// network. Joining another network already reconnects at once; this
+  /// covers what no path change announces (the Mac joining this network,
+  /// a LAN attempt that failed once), where a minute on the relay costs
+  /// little and a browse every few seconds would cost battery.
+  nonisolated static let lanProbeInterval: Duration = .seconds(60)
 
   /// The Mac sends a heartbeat on an idle events stream every 30 s. A
   /// stream silent for this long is treated as half-open (a Wi-Fi
@@ -290,6 +310,13 @@ struct ConnectionFeature {
         guard state.phase == .discovering else { return .none }
         return enter(.handshaking, &state)
 
+      case .relayFallbackStarted:
+        // From `.handshaking` too: the relay's handshake gets a phase
+        // timeout of its own, not what the LAN attempt left of it.
+        guard state.phase == .discovering || state.phase == .handshaking else { return .none }
+        Self.logger.info("LAN attempt failed; trying the relay")
+        return enter(.handshaking, &state)
+
       case .sessionOpened(let info):
         guard state.phase == .handshaking else { return .none }
         state.session = info
@@ -322,7 +349,8 @@ struct ConnectionFeature {
           state.failedAttempts = 0
           state.lastFailure = nil
           Self.logger.info("live")
-          return .merge(forward, .cancel(id: CancelID.phaseTimer), .cancel(id: CancelID.deadline))
+          return .merge(
+            forward, .cancel(id: CancelID.phaseTimer), .cancel(id: CancelID.deadline), watchForLAN(state))
         case .live:
           state.lastSyncedAt = now
           return forward
@@ -354,6 +382,18 @@ struct ConnectionFeature {
       case .networkPathChanged(let path):
         guard path.isSatisfied, state.isAppActive, state.activeGateway != nil else { return .none }
         switch state.phase {
+        case .live where state.session?.route == .lan:
+          // The interface list also changes when nothing happened to this
+          // connection (cellular coming and going beside a working Wi-Fi),
+          // and a reconnect would blank a terminal for no reason. Ask the
+          // Mac first; only a session that stopped answering is replaced.
+          // A relayed session reconnects below instead, which is how it
+          // finds its way back to the LAN.
+          let isReachable = remoteClient.isReachable
+          return .run { send in
+            if await !isReachable() { await send(.pathProbeFailed) }
+          }
+          .cancellable(id: CancelID.pathProbe, cancelInFlight: true)
         case .discovering, .handshaking, .syncing, .live, .reconnecting:
           // The old socket may be bound to an interface that is gone; a
           // fresh attempt is cheaper than waiting for it to time out.
@@ -363,6 +403,18 @@ struct ConnectionFeature {
         case .idle, .offline, .failed:
           return .none
         }
+
+      case .pathProbeFailed:
+        guard state.phase == .live, state.isAppActive else { return .none }
+        Self.logger.info("session stopped answering after a path change; reconnecting")
+        state.failedAttempts = 0
+        return connect(&state)
+
+      case .lanBecameReachable:
+        guard state.phase == .live, state.session?.route == .relay, state.isAppActive else { return .none }
+        Self.logger.info("the Mac answers on the local network; leaving the relay")
+        state.failedAttempts = 0
+        return connect(&state)
 
       case .backgroundGraceEnded:
         guard !state.isAppActive else { return .none }
@@ -460,10 +512,14 @@ struct ConnectionFeature {
         let endpoints = try await remote.discover(gateway)
         await send(.gatewayResolved)
         session = try await remote.connect(gateway, endpoints, key)
-      } catch let failure as RemoteFailure where Self.fallsBackToRelay(failure, gateway: gateway) {
-        // Not on the Mac's network (or no Local Network access): go
-        // through the relay instead. The TLS-PSK session is the same.
-        await send(.gatewayResolved)
+      } catch {
+        // The LAN did not work out: not on the Mac's network, no Local
+        // Network access, or an endpoint that was found but never
+        // answered. Go through the relay instead when the pairing knows
+        // one; the TLS-PSK session is the same.
+        try Task.checkCancellation()
+        guard Self.fallsBackToRelay(RemoteFailure(error), gateway: gateway) else { throw error }
+        await send(.relayFallbackStarted)
         session = try await remote.connectRelay(gateway, key)
       }
       await send(.sessionOpened(session.info))
@@ -478,13 +534,42 @@ struct ConnectionFeature {
       await send(.attemptDeadlinePassed)
     }
     .cancellable(id: CancelID.deadline, cancelInFlight: true)
-    return .merge(.cancel(id: CancelID.retry), enter(.discovering, &state), deadline, attempt)
+    return .merge(
+      .cancel(id: CancelID.retry), .cancel(id: CancelID.lanProbe), enter(.discovering, &state), deadline, attempt)
   }
 
-  /// Bonjour found nothing (or may not look): the relay can still reach
-  /// the Mac when the pairing knows it.
+  /// While the live session runs through the relay, asks every
+  /// `lanProbeInterval` whether the Mac answers on the local network and
+  /// reports each yes; the reconnect that follows cancels it. Nothing to
+  /// do for a LAN session.
+  private func watchForLAN(_ state: State) -> Effect<Action> {
+    guard state.session?.route == .relay, let gateway = state.activeGateway else { return .none }
+    let isReachableOnLAN = remoteClient.isReachableOnLAN
+    let credential = pairingStore.credential
+    return .run { [clock] send in
+      while true {
+        try await clock.sleep(for: Self.lanProbeInterval)
+        guard let key = credential(gateway) else { return }
+        // Not the end of the loop: a yes in the background is ignored, and
+        // the session may still be relayed when the app returns.
+        if await isReachableOnLAN(gateway, key) { await send(.lanBecameReachable) }
+      }
+    }
+    .cancellable(id: CancelID.lanProbe, cancelInFlight: true)
+  }
+
+  /// Whether a failed LAN attempt goes on through the relay, when the
+  /// pairing knows one. It does unless the Mac itself answered: a refused
+  /// key or an incompatible version would get the same answer through the
+  /// relay, where a refusal could no longer be told from a dropped socket.
   nonisolated static func fallsBackToRelay(_ failure: RemoteFailure, gateway: PairedGateway) -> Bool {
-    gateway.relay != nil && (failure.kind == .macNotFound || failure.kind == .localNetworkDenied)
+    guard gateway.relay != nil else { return false }
+    switch failure.kind {
+    case .macNotFound, .localNetworkDenied, .timeout, .streamEnded, .other:
+      return true
+    case .refused, .rejected, .incompatible, .forbidden, .unsupported, .missingKey:
+      return false
+    }
   }
 
   /// Moves to a connecting phase and arms its timeout.
@@ -514,6 +599,7 @@ struct ConnectionFeature {
       .cancel(id: CancelID.session),
       .cancel(id: CancelID.phaseTimer),
       .cancel(id: CancelID.deadline),
+      .cancel(id: CancelID.lanProbe),
       .run { _ in await disconnect() }
     )
     guard state.activeGateway != nil else {
@@ -635,6 +721,7 @@ struct ConnectionFeature {
       .cancel(id: CancelID.deadline),
       .cancel(id: CancelID.retry),
       .cancel(id: CancelID.backgroundGrace),
+      .cancel(id: CancelID.lanProbe),
       .run { _ in await disconnect() }
     )
   }

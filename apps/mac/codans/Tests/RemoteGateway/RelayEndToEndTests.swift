@@ -62,7 +62,7 @@ struct RelayEndToEndTests {
         to: strangerEndpoint, credential: RemoteTLS.PSKCredential(identity: "x", key: strangerKey),
         hello: HelloRequest(clientVersion: "1", clientBinary: "relay-test"), timeout: .seconds(5))
     }
-    #expect(stranger.lastRefusal == 403)
+    #expect(stranger.lastRefusal?.code == 403)
 
     // Revoking the device takes its token off the relay's list.
     store.revoke(payload.deviceID)
@@ -72,7 +72,7 @@ struct RelayEndToEndTests {
         to: endpoint, credential: payload.credential,
         hello: HelloRequest(clientVersion: "1", clientBinary: "relay-test"), timeout: .seconds(5))
     }
-    #expect(bridge.lastRefusal == 403)
+    #expect(bridge.lastRefusal?.code == 403)
 
     // With outside access turned off the Mac leaves the relay.
     gateway.setRelayAllowed(false)

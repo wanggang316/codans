@@ -28,7 +28,8 @@ struct SettingsView: View {
       }
       .scrollContentBackground(.hidden)
       .background(Color.surfaceGrouped)
-      .navigationTitle("Settings")
+      // With no Mac paired the sheet holds only the pairing form.
+      .navigationTitle(store.gateways.isEmpty ? "Pair a Mac" : "Settings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -158,7 +159,8 @@ struct SettingsView: View {
           .foregroundStyle(Color.failure)
       }
     } header: {
-      Text("Pair a Mac")
+      // The sheet's own title says it when nothing else is listed.
+      if !store.gateways.isEmpty { Text("Pair a Mac") }
     } footer: {
       Text(
         "On your Mac, open Codans Settings › Remote Access, turn on Remote Access and choose Pair New Device. The code is a key to your Mac: don't share it."
@@ -234,6 +236,7 @@ struct ConnectionDetailsForm: View {
       if let session = store.session {
         Section("Mac") {
           LabeledContent("Access", value: session.permission == .interactive ? "Can send input" : "View only")
+          LabeledContent("Route", value: session.route == .relay ? "Relay" : "Local network")
           if !session.serverVersion.isEmpty {
             LabeledContent("Codans on Mac", value: session.serverVersion)
           }
@@ -247,6 +250,17 @@ struct ConnectionDetailsForm: View {
         Text(
           "To reach your Mac over cellular or another network, turn on “Allow access from outside this network” in Codans Settings › Remote Access, then connect here once on the same network."
         )
+      }
+
+      if !health.isLive, let failure = store.lastFailure, failure.detail != nil || store.failedAttempts > 1 {
+        Section("Last attempt") {
+          if let detail = failure.detail {
+            LabeledContent("Relay answer", value: detail)
+          }
+          if store.failedAttempts > 1 {
+            LabeledContent("Failed attempts", value: "\(store.failedAttempts)")
+          }
+        }
       }
 
       if health.lastContact != nil || health.lastSyncedAt != nil {

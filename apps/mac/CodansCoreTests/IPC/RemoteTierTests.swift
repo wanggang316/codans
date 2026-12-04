@@ -28,6 +28,8 @@ struct RemoteTierTests {
     .hierarchyDescribeTab: .readOnly,
     .hierarchyDescribePane: .readOnly,
     .hierarchyResolveAlias: .readOnly,
+    .hierarchyWorktreeOptions: .readOnly,
+    .hierarchyListFiles: .readOnly,
     .hierarchyResolvePaneLabel: .readOnly,
     .hierarchyResolveWorktreeGlob: .readOnly,
     .hierarchyActivateWorktree: .interactive,
@@ -45,7 +47,9 @@ struct RemoteTierTests {
     .hierarchyRenameProject: .localOnly,
     .hierarchySetProjectEditor: .localOnly,
     .hierarchyCreateWorktree: .interactive,
-    .hierarchyRenameWorktree: .localOnly,
+    .hierarchyRenameWorktree: .interactive,
+    .hierarchySetWorktreePinned: .interactive,
+    .hierarchyArchiveWorktree: .interactive,
     .hierarchyCloseTab: .interactive,
     .hierarchyRenameTab: .interactive,
     .hierarchyClosePane: .interactive,
@@ -85,6 +89,7 @@ struct RemoteTierTests {
 
     .agentListStates: .readOnly,
     .agentListProfiles: .readOnly,
+    .agentListSkills: .readOnly,
     .agentLaunch: .interactive,
     .agentWait: .localOnly,
 
