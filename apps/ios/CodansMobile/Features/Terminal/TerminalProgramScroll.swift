@@ -168,9 +168,10 @@ nonisolated enum TerminalProgramScroll {
       unshown += points
       var rows = Int(wantedRows(rowHeight: rowHeight).rounded(.towardZero))
       // A program that scrolls several rows a report is asked once it is
-      // that far behind, but never left a whole row behind with nothing on
-      // the way: what it does for a slow report is only learned by asking.
-      if rows == 0, asked.isEmpty, abs(unshown) >= rowHeight { rows = unshown > 0 ? 1 : -1 }
+      // that far behind, so its scroll brings it level with the finger
+      // and not past it. But never further behind than the shift can show,
+      // with nothing on the way: what it does now is learned by asking.
+      if rows == 0, asked.isEmpty, abs(unshown) >= Self.maxOffsetRows * rowHeight { rows = unshown > 0 ? 1 : -1 }
       // Never against the finger: a program that ran ahead is waited for.
       if points != 0, (rows > 0) != (points > 0) { rows = 0 }
       rows = max(-Self.maxAnsweredRowsPerUpdate, min(Self.maxAnsweredRowsPerUpdate, rows))

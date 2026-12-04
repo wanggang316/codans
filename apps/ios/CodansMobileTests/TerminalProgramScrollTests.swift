@@ -106,10 +106,14 @@ struct TerminalProgramScrollTests {
     // The rows are 42 pt ahead of the finger. The screen is not shifted
     // back against the finger.
     #expect(follower.offset(rowHeight: 14) == 0)
-    // Nothing is asked for, either way, until the finger has caught up.
+    // Nothing is asked for, either way, until the finger has caught up
+    // and is as far ahead as the shift can show: the next report is
+    // expected to scroll four rows again.
     #expect(follower.travel(28, rowHeight: 14, now: 1.03) == 0)
     #expect(follower.travel(14, rowHeight: 14, now: 1.04) == 0)
-    #expect(follower.travel(14, rowHeight: 14, now: 1.05) == 1)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.05) == 0)
+    #expect(follower.offset(rowHeight: 14) == 14)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.06) == 1)
   }
 
   @Test

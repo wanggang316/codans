@@ -341,11 +341,10 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     if !target.isIdentity { coverFixedRows() }
     guard animated else {
       transform = target
-      moveScrollWindow(toOffset: offset, animatedFrom: nil)
+      moveScrollWindow(toOffset: offset, eased: false)
       if target.isIdentity, !isScrollingProgram { uncoverFixedRows() }
       return
     }
-    let from = scrollWindow?.position
     UIView.animate(
       withDuration: Self.shiftEase, delay: 0,
       options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
@@ -354,28 +353,28 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     } completion: { _ in
       if self.transform.isIdentity, !self.isScrollingProgram { self.uncoverFixedRows() }
     }
-    moveScrollWindow(toOffset: offset, animatedFrom: from)
+    moveScrollWindow(toOffset: offset, eased: true)
   }
 
   private static let shiftEase: TimeInterval = 0.2
 
-  /// Keeps the window the shifted screen shows through over the program's
-  /// scroll region at rest: the mask is in this view's coordinates, which
-  /// the shift moves, so it goes the other way by as much.
-  private func moveScrollWindow(toOffset offset: CGFloat, animatedFrom from: CGPoint?) {
+  /// Sets the window the shifted screen shows through: the rows of the
+  /// scroll region that are still inside where that region rests. The
+  /// mask is in this view's coordinates, which the shift moves, so it is
+  /// what the region and the region moved back by the shift have in
+  /// common. Rows shifted past the region's edge are cut off, and this
+  /// view's own fixed rows never show: the strip they would have moved
+  /// into stays empty, as past the end of a scroll view.
+  ///
+  /// While the shift eases away the window is the whole region: the strip
+  /// fills as the rows come back.
+  private func moveScrollWindow(toOffset offset: CGFloat, eased: Bool) {
     guard let window = scrollWindow else { return }
-    let position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY - offset)
+    let shown = eased ? scrollWindowRest : scrollWindowRest.intersection(scrollWindowRest.offsetBy(dx: 0, dy: -offset))
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    window.position = position
+    window.frame = shown.isNull ? .zero : shown
     CATransaction.commit()
-    guard let from else { return }
-    let ease = CABasicAnimation(keyPath: "position")
-    ease.fromValue = NSValue(cgPoint: from)
-    ease.toValue = NSValue(cgPoint: position)
-    ease.duration = Self.shiftEase
-    ease.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    window.add(ease, forKey: "shift")
   }
 
   /// Keeps the rows the program does not scroll where they are while the
@@ -405,8 +404,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     let window = CALayer()
     window.backgroundColor = UIColor.black.cgColor
     scrollWindowRest = CGRect(x: bounds.minX, y: top.maxY, width: bounds.width, height: bottom.minY - top.maxY)
-    window.bounds = CGRect(origin: .zero, size: scrollWindowRest.size)
-    window.position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY)
+    window.frame = scrollWindowRest
     layer.mask = window
     scrollWindow = window
   }
