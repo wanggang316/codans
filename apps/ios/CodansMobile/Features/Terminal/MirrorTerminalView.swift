@@ -41,6 +41,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// Pictures of the rows outside `programRegion`, over this view while it
   /// is shifted.
   private var fixedRowCovers: [UIView] = []
+  /// The mask the shifted view shows through, and where it sits at rest.
+  private var scrollWindow: CALayer?
+  private var scrollWindowRest: CGRect = .zero
   private var programMomentum: CADisplayLink?
   private var programVelocity: CGFloat = 0
   private let hitchMonitor = TerminalScrollHitchMonitor()
@@ -255,14 +258,17 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       return
     }
     cancelProgramSettle()
+    // On every step, not only when rows are asked for: the shift is taken
+    // back in the frame a scroll is fed, so that scroll must be drawn in
+    // that frame too, also while a program that ran ahead is waited for.
+    noteUserInput()
     let rows = follower.travel(points, rowHeight: cellSize.height, now: CACurrentMediaTime())
-    shiftForProgramScroll(animated: false)
+    shiftForProgramScroll(animated: follower.didJump)
     askProgramToScroll(rows)
   }
 
   private func askProgramToScroll(_ rows: Int) {
     guard rows != 0 else { return }
-    noteUserInput()
     onProgramScroll?(rows, wheelReport(up: rows > 0))
     // After the report left: the monitor stops itself while no swipe is
     // being measured.
@@ -329,21 +335,47 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// `TerminalProgramScroll.Follower`). A transform, like the zoom: it
   /// never changes `bounds`, which are the grid.
   private func shiftForProgramScroll(animated: Bool) {
-    let target = CGAffineTransform(translationX: 0, y: follower.offset(rowHeight: cellSize.height))
+    let offset = follower.offset(rowHeight: cellSize.height)
+    let target = CGAffineTransform(translationX: 0, y: offset)
     guard transform != target else { return }
     if !target.isIdentity { coverFixedRows() }
     guard animated else {
       transform = target
+      moveScrollWindow(toOffset: offset, animatedFrom: nil)
       if target.isIdentity, !isScrollingProgram { uncoverFixedRows() }
       return
     }
+    let from = scrollWindow?.position
     UIView.animate(
-      withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+      withDuration: Self.shiftEase, delay: 0,
+      options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
     ) {
       self.transform = target
     } completion: { _ in
       if self.transform.isIdentity, !self.isScrollingProgram { self.uncoverFixedRows() }
     }
+    moveScrollWindow(toOffset: offset, animatedFrom: from)
+  }
+
+  private static let shiftEase: TimeInterval = 0.2
+
+  /// Keeps the window the shifted screen shows through over the program's
+  /// scroll region at rest: the mask is in this view's coordinates, which
+  /// the shift moves, so it goes the other way by as much.
+  private func moveScrollWindow(toOffset offset: CGFloat, animatedFrom from: CGPoint?) {
+    guard let window = scrollWindow else { return }
+    let position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY - offset)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    window.position = position
+    CATransaction.commit()
+    guard let from else { return }
+    let ease = CABasicAnimation(keyPath: "position")
+    ease.fromValue = NSValue(cgPoint: from)
+    ease.toValue = NSValue(cgPoint: position)
+    ease.duration = Self.shiftEase
+    ease.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    window.add(ease, forKey: "shift")
   }
 
   /// Keeps the rows the program does not scroll where they are while the
@@ -351,7 +383,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// taken before it does, lies over them in the view above. They show
   /// what they showed when the swipe began until it ends.
   private func coverFixedRows() {
-    guard fixedRowCovers.isEmpty, transform.isIdentity, let region = programRegion, let superview else { return }
+    guard scrollWindow == nil, transform.isIdentity, let superview else { return }
+    // A program that set no region scrolls its whole screen.
+    let region = programRegion ?? 1...max(getTerminal().rows, 1)
     let cell = cellSize.height
     let top = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: CGFloat(region.lowerBound - 1) * cell)
     let bottomEdge = bounds.minY + CGFloat(region.upperBound) * cell
@@ -365,11 +399,25 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       superview.insertSubview(cover, aboveSubview: self)
       fixedRowCovers.append(cover)
     }
+    // The shifted view shows only its scroll region, and only where that
+    // region is at rest: its own fixed rows, and rows shifted past the
+    // region's edge, would show beside the covers.
+    let window = CALayer()
+    window.backgroundColor = UIColor.black.cgColor
+    scrollWindowRest = CGRect(x: bounds.minX, y: top.maxY, width: bounds.width, height: bottom.minY - top.maxY)
+    window.bounds = CGRect(origin: .zero, size: scrollWindowRest.size)
+    window.position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY)
+    layer.mask = window
+    scrollWindow = window
   }
 
   private func uncoverFixedRows() {
     fixedRowCovers.forEach { $0.removeFromSuperview() }
     fixedRowCovers.removeAll()
+    if scrollWindow != nil {
+      layer.mask = nil
+      scrollWindow = nil
+    }
   }
 
   /// Program output was fed: move the shift back by the rows the program

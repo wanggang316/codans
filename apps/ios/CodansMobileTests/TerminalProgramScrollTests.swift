@@ -127,6 +127,62 @@ struct TerminalProgramScrollTests {
   }
 
   @Test
+  func theEndOfTheTranscriptStopsShiftingTheScreen() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.1) == 1)
+    #expect(follower.offset(rowHeight: 14) == 28)
+    // No answer in time: the screen goes back, eased.
+    #expect(follower.travel(7, rowHeight: 14, now: 1.6) == 0)
+    #expect(follower.didJump)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    // Further that way rows are still asked for, and nothing shifts.
+    #expect(follower.travel(7, rowHeight: 14, now: 1.7) == 1)
+    #expect(!follower.didJump)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(follower.release(rowHeight: 14, now: 1.8) == 0)
+    // The program scrolls that way again (new output came): the next
+    // swipe shifts as before.
+    follower.rest()
+    #expect(follower.travel(20, rowHeight: 14, now: 3) == 1)
+    #expect(follower.offset(rowHeight: 14) == 20)
+  }
+
+  @Test
+  func turningBackFromTheEndShiftsAtOnce() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    #expect(follower.travel(7, rowHeight: 14, now: 1.6) == 0)
+    #expect(follower.travel(-5, rowHeight: 14, now: 1.7) == 0)
+    #expect(follower.offset(rowHeight: 14) == -5)
+  }
+
+  @Test
+  func aProgramThatScrollsSeveralRowsAReportIsAskedLessOften() {
+    var follower = answeredFollower()
+    var asked = 0
+    var scrolled = 0
+    // The finger moves two rows every 16 ms; the program scrolls four rows
+    // for every report, 20 ms after it is asked.
+    var due: [(time: Double, rows: Int)] = []
+    for step in 0..<60 {
+      let now = 1 + Double(step) * 0.016
+      while let first = due.first, first.time <= now {
+        follower.scrolled(lines: first.rows * 4, rowHeight: 14, now: first.time)
+        scrolled += first.rows * 4
+        due.removeFirst()
+      }
+      let rows = follower.travel(28, rowHeight: 14, now: now)
+      if rows != 0 { due.append((now + 0.02, rows)) }
+      asked += rows
+    }
+    // 120 rows of travel: about a quarter as many reports, and the
+    // program ends within a few rows of the finger.
+    #expect(asked < 45)
+    #expect(abs(scrolled - 120) <= 12)
+  }
+
+  @Test
   func liftingAsksForTheNearestRow() {
     var follower = answeredFollower()
     #expect(follower.travel(10, rowHeight: 14, now: 1) == 0)

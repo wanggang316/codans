@@ -1,5 +1,6 @@
 import CodansIPC
 import CoreGraphics
+import Foundation
 
 /// A swipe over a full-screen program (less, vim, an agent's alternate
 /// screen): such a screen has no scrollback to move, so the swipe scrolls
@@ -59,7 +60,7 @@ nonisolated enum TerminalProgramScroll {
     /// The furthest the screen is shifted, in rows. Past it (a slow
     /// connection, the end of the transcript) the rows jump as they come.
     static let maxOffsetRows: CGFloat = 2
-    /// How long a report may go unanswered before it is taken as done: a
+    /// How long a report may go unanswered before it is given up on: a
     /// report at the end of the transcript scrolls nothing.
     static let answerWait: Double = 0.5
 
@@ -79,14 +80,53 @@ nonisolated enum TerminalProgramScroll {
     private var direction: CGFloat = 0
     /// The finger lifted: what is left of the shift is being eased away.
     private var isReleased = false
+    /// The way in which reports went unanswered: the transcript ends
+    /// there. Travel that way shifts nothing until the program scrolls
+    /// that way again or the finger turns back.
+    private var stalled: CGFloat = 0
+    private var stalledTravel: CGFloat = 0
+    /// Set by `travel` when the shift changed by more than the finger
+    /// moved it (reports were given up on): the view eases that change.
+    private(set) var didJump = false
+
+    /// Rows asked for and rows scrolled lately, each fading over
+    /// `gainMemory`: their ratio is how many rows the program scrolls for
+    /// one report. Claude Code scrolls up to four when reports come fast.
+    private var askedLately: Double = 0
+    private var scrolledLately: Double = 0
+    private var fadedAt: Double = 0
+    private static let gainMemory: Double = 0.3
+    private static let maxGain: Double = 6
+
     /// The most rows one update asks a program that answers for. Many
     /// reports at once are what makes Claude Code accelerate, and the next
     /// update can ask again 16 ms later.
     static let maxAnsweredRowsPerUpdate = 4
 
+    /// Rows the program scrolls for one report, from what it did lately.
+    private var gain: CGFloat {
+      guard askedLately > 0.01 else { return 1 }
+      let ratio = scrolledLately / askedLately
+      // A report fades for as long as its answer takes to come, which
+      // reads as a little more than one row each.
+      return ratio < 1.3 ? 1 : CGFloat(min(Self.maxGain, ratio))
+    }
+
+    private mutating func fade(now: Double) {
+      let factor = exp(-max(0, now - fadedAt) / Self.gainMemory)
+      askedLately *= factor
+      scrolledLately *= factor
+      fadedAt = now
+    }
+
     /// Rows asked for and not shown yet. Before the program is known to
     /// answer, a row counts as shown once it is asked for.
     private var askedRows: Int { isAnswered ? asked.reduce(0) { $0 + $1.rows } : 0 }
+
+    /// Rows to ask for now: what the program is behind by, in reports.
+    private func wantedRows(rowHeight: CGFloat) -> CGFloat {
+      unshown / (gain * rowHeight) - CGFloat(askedRows)
+    }
 
     /// How far to shift the screen, in points.
     func offset(rowHeight: CGFloat) -> CGFloat {
@@ -103,16 +143,37 @@ nonisolated enum TerminalProgramScroll {
     /// program for, positive toward earlier content.
     mutating func travel(_ points: CGFloat, rowHeight: CGFloat, now: Double) -> Int {
       guard rowHeight > 0 else { return 0 }
-      expire(now: now, rowHeight: rowHeight)
-      unshown += points
+      didJump = expire(now: now, rowHeight: rowHeight)
       isReleased = false
-      if points != 0 { direction = points > 0 ? 1 : -1 }
-      let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
-      var rows = Int(wanted.rounded(.towardZero))
+      if points != 0 {
+        direction = points > 0 ? 1 : -1
+        if stalled != direction {
+          stalled = 0
+          stalledTravel = 0
+        }
+      }
+      guard isAnswered else {
+        unshown += points
+        let rows = max(-maxRowsPerUpdate, min(maxRowsPerUpdate, Int((unshown / rowHeight).rounded(.towardZero))))
+        return ask(rows, rowHeight: rowHeight, now: now)
+      }
+      if stalled != 0 {
+        // At the transcript's end: rows are still asked for, in case there
+        // is more by now, and the screen stays where it is.
+        stalledTravel += points
+        let rows = Int((stalledTravel / rowHeight).rounded(.towardZero))
+        stalledTravel -= CGFloat(rows) * rowHeight
+        return max(-Self.maxAnsweredRowsPerUpdate, min(Self.maxAnsweredRowsPerUpdate, rows))
+      }
+      unshown += points
+      var rows = Int(wantedRows(rowHeight: rowHeight).rounded(.towardZero))
+      // A program that scrolls several rows a report is asked once it is
+      // that far behind, but never left a whole row behind with nothing on
+      // the way: what it does for a slow report is only learned by asking.
+      if rows == 0, asked.isEmpty, abs(unshown) >= rowHeight { rows = unshown > 0 ? 1 : -1 }
       // Never against the finger: a program that ran ahead is waited for.
-      if isAnswered, points != 0, (rows > 0) != (points > 0) { rows = 0 }
-      let most = isAnswered ? Self.maxAnsweredRowsPerUpdate : maxRowsPerUpdate
-      rows = max(-most, min(most, rows))
+      if points != 0, (rows > 0) != (points > 0) { rows = 0 }
+      rows = max(-Self.maxAnsweredRowsPerUpdate, min(Self.maxAnsweredRowsPerUpdate, rows))
       return ask(rows, rowHeight: rowHeight, now: now)
     }
 
@@ -122,17 +183,19 @@ nonisolated enum TerminalProgramScroll {
       guard isAnswered, rowHeight > 0 else { return 0 }
       expire(now: now, rowHeight: rowHeight)
       isReleased = true
-      let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
-      return ask(Int(wanted.rounded()), rowHeight: rowHeight, now: now)
+      guard stalled == 0 else { return 0 }
+      return ask(Int(wantedRows(rowHeight: rowHeight).rounded()), rowHeight: rowHeight, now: now)
     }
 
     private mutating func ask(_ rows: Int, rowHeight: CGFloat, now: Double) -> Int {
       guard rows != 0 else { return 0 }
       if isAnswered {
         asked.append(Report(rows: rows, time: now))
+        fade(now: now)
+        askedLately += Double(abs(rows))
         // What is asked for and still not shown is all the follower owes;
-        // more than the shift can show is travel at the transcript's end.
-        let limit = (Self.maxOffsetRows + CGFloat(abs(askedRows))) * rowHeight
+        // more than the shift can show is dropped.
+        let limit = (Self.maxOffsetRows + CGFloat(abs(askedRows)) * gain) * rowHeight
         unshown = max(-limit, min(limit, unshown))
       } else {
         // Not known to answer: the rows count as shown, as `Travel` has it,
@@ -155,8 +218,18 @@ nonisolated enum TerminalProgramScroll {
         }
         return
       }
+      if stalled != 0, (lines > 0) == (stalled > 0) {
+        // There is more that way after all. The rows it brought were not
+        // travel the screen was shifted for.
+        stalled = 0
+        stalledTravel = 0
+        return
+      }
+      let reportsDone = max(1, Int((CGFloat(abs(lines)) / gain).rounded()))
+      fade(now: now)
+      scrolledLately += Double(abs(lines))
       unshown -= CGFloat(lines) * rowHeight
-      var left = lines
+      var left = lines > 0 ? reportsDone : -reportsDone
       while left != 0, let first = asked.first, (first.rows > 0) == (left > 0) {
         if abs(first.rows) <= abs(left) {
           left -= first.rows
@@ -168,17 +241,17 @@ nonisolated enum TerminalProgramScroll {
       }
     }
 
-    /// Takes reports unanswered for `answerWait` as done. Returns whether
-    /// the offset changed.
+    /// Gives up on reports unanswered for `answerWait`: the transcript
+    /// ends that way, so nothing asked for is still owed and the screen
+    /// goes back. Returns whether the offset changed.
     @discardableResult
     mutating func expire(now: Double, rowHeight: CGFloat) -> Bool {
-      guard isAnswered else { return false }
-      var changed = false
-      while let first = asked.first, now - first.time > Self.answerWait {
-        unshown -= CGFloat(first.rows) * rowHeight
-        asked.removeFirst()
-        changed = true
-      }
+      guard isAnswered, let first = asked.first, now - first.time > Self.answerWait else { return false }
+      stalled = first.rows > 0 ? 1 : -1
+      stalledTravel = 0
+      asked.removeAll()
+      let changed = unshown != 0
+      unshown = 0
       return changed
     }
 
@@ -188,6 +261,9 @@ nonisolated enum TerminalProgramScroll {
       asked.removeAll()
       direction = 0
       isReleased = false
+      stalled = 0
+      stalledTravel = 0
+      didJump = false
     }
 
     /// Whether a report is still waiting for the program's scroll.
@@ -198,6 +274,8 @@ nonisolated enum TerminalProgramScroll {
     mutating func forget() {
       rest()
       isAnswered = false
+      askedLately = 0
+      scrolledLately = 0
     }
 
     /// What a frame of program output says about scrolling.
