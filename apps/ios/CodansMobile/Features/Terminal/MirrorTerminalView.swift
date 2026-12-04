@@ -33,6 +33,12 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   private var programTravel = TerminalProgramScroll.Travel()
   private var programMomentum: CADisplayLink?
   private var programVelocity: CGFloat = 0
+  /// Whether a swipe or its flick is scrolling a full-screen program. The
+  /// program redraws for every row, and the viewport must not follow the
+  /// cursor through those redraws.
+  var isScrollingProgram: Bool {
+    programPan.state == .began || programPan.state == .changed || programMomentum != nil
+  }
   /// The scroll view that zooms this view, whose pan waits for
   /// `programPan` to fail.
   private weak var outerScrollView: UIScrollView?
@@ -235,7 +241,20 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     }
     let rows = programTravel.rows(forTravel: points, rowHeight: cellSize.height)
     guard rows != 0 else { return }
+    noteUserInput()
     onProgramScroll?(rows, wheelReport(up: rows > 0))
+  }
+
+  /// Tells SwiftTerm the user just acted, so it draws what the program
+  /// answers as soon as it is fed. Otherwise every feed waits a frame
+  /// (16.7 ms) before it is drawn, to gather output split across reads,
+  /// which a stream frame already is.
+  ///
+  /// `send(data:)` is the only public way in: it opens SwiftTerm's 150 ms
+  /// "echo" window and hands the (empty) bytes to a delegate this view
+  /// does not have.
+  private func noteUserInput() {
+    send(data: [])
   }
 
   /// One wheel report at the middle of the screen, in the encoding the
