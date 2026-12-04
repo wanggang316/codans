@@ -31,6 +31,184 @@ nonisolated enum TerminalProgramScroll {
     }
   }
 
+  /// Makes the screen follow the finger by the point while the program
+  /// scrolls by the row.
+  ///
+  /// A program scrolls whole rows, a moment after it is asked. Shown as it
+  /// comes, a slow swipe is a jump of one row every 50 ms and a flick's
+  /// tail one every third of a second, however fast the connection: that
+  /// is the stutter, and no stage of the round trip causes it. So the
+  /// follower keeps `offset`, the travel the program has not shown yet, and
+  /// the view shifts the screen by it. The finger moves the offset by the
+  /// point; when the program's scroll arrives the rows move and the offset
+  /// drops by as much in the same frame, so the screen moves only as far as
+  /// the finger did.
+  ///
+  /// That needs to know how far the program scrolled. A program that
+  /// scrolls a region (Claude Code does: `CSI n S` / `CSI n T` inside its
+  /// redraw) says so in its output; one that repaints its screen does not.
+  /// Until a scroll has answered a report the follower only counts rows, as
+  /// `Travel` does, and the screen is not shifted.
+  ///
+  /// Knowing what the program did also closes the loop on what is sent. A
+  /// program may scroll several rows for one report when reports come fast
+  /// (Claude Code accelerates up to four): rows are asked for only while
+  /// the program is behind the finger, so the screen ends where the finger
+  /// put it.
+  struct Follower {
+    /// The furthest the screen is shifted, in rows. Past it (a slow
+    /// connection, the end of the transcript) the rows jump as they come.
+    static let maxOffsetRows: CGFloat = 2
+    /// How long a report may go unanswered before it is taken as done: a
+    /// report at the end of the transcript scrolls nothing.
+    static let answerWait: Double = 0.5
+
+    private struct Report {
+      var rows: Int
+      var time: Double
+    }
+
+    /// Travel the program has not shown, in points; positive when the
+    /// content is due to move down (toward earlier content).
+    private var unshown: CGFloat = 0
+    private var asked: [Report] = []
+    /// Whether the program's output says how far it scrolled.
+    private(set) var isAnswered = false
+
+    /// Rows asked for and not shown yet. Before the program is known to
+    /// answer, a row counts as shown once it is asked for.
+    private var askedRows: Int { isAnswered ? asked.reduce(0) { $0 + $1.rows } : 0 }
+
+    /// How far to shift the screen, in points.
+    func offset(rowHeight: CGFloat) -> CGFloat {
+      guard isAnswered else { return 0 }
+      let limit = Self.maxOffsetRows * rowHeight
+      return max(-limit, min(limit, unshown))
+    }
+
+    /// The finger travelled `points` more. Returns the rows to ask the
+    /// program for, positive toward earlier content.
+    mutating func travel(_ points: CGFloat, rowHeight: CGFloat, now: Double) -> Int {
+      guard rowHeight > 0 else { return 0 }
+      expire(now: now, rowHeight: rowHeight)
+      unshown += points
+      let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
+      var rows = Int(wanted.rounded(.towardZero))
+      // Never against the finger: a program that ran ahead is waited for.
+      if isAnswered, points != 0, (rows > 0) != (points > 0) { rows = 0 }
+      rows = max(-maxRowsPerUpdate, min(maxRowsPerUpdate, rows))
+      return ask(rows, rowHeight: rowHeight, now: now)
+    }
+
+    /// The finger lifted and nothing moves any more: the rows that bring
+    /// the program nearest to where the finger stopped.
+    mutating func release(rowHeight: CGFloat, now: Double) -> Int {
+      guard isAnswered, rowHeight > 0 else { return 0 }
+      expire(now: now, rowHeight: rowHeight)
+      let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
+      return ask(Int(wanted.rounded()), rowHeight: rowHeight, now: now)
+    }
+
+    private mutating func ask(_ rows: Int, rowHeight: CGFloat, now: Double) -> Int {
+      guard rows != 0 else { return 0 }
+      if isAnswered {
+        asked.append(Report(rows: rows, time: now))
+        // What is asked for and still not shown is all the follower owes;
+        // more than the shift can show is travel at the transcript's end.
+        let limit = (Self.maxOffsetRows + CGFloat(abs(askedRows))) * rowHeight
+        unshown = max(-limit, min(limit, unshown))
+      } else {
+        // Not known to answer: the rows count as shown, as `Travel` has it,
+        // and the report is kept only to recognise an answer.
+        unshown -= CGFloat(rows) * rowHeight
+        asked = [Report(rows: rows, time: now)]
+      }
+      return rows
+    }
+
+    /// The program scrolled `lines` rows, positive when the content moved
+    /// down.
+    mutating func scrolled(lines: Int, rowHeight: CGFloat, now: Double) {
+      guard lines != 0 else { return }
+      guard isAnswered else {
+        // An answer is a scroll the way of a report just sent.
+        if let last = asked.last, now - last.time <= Self.answerWait, (last.rows > 0) == (lines > 0) {
+          isAnswered = true
+          asked.removeAll()
+        }
+        return
+      }
+      unshown -= CGFloat(lines) * rowHeight
+      var left = lines
+      while left != 0, let first = asked.first, (first.rows > 0) == (left > 0) {
+        if abs(first.rows) <= abs(left) {
+          left -= first.rows
+          asked.removeFirst()
+        } else {
+          asked[0].rows -= left
+          left = 0
+        }
+      }
+    }
+
+    /// Takes reports unanswered for `answerWait` as done. Returns whether
+    /// the offset changed.
+    @discardableResult
+    mutating func expire(now: Double, rowHeight: CGFloat) -> Bool {
+      guard isAnswered else { return false }
+      var changed = false
+      while let first = asked.first, now - first.time > Self.answerWait {
+        unshown -= CGFloat(first.rows) * rowHeight
+        asked.removeFirst()
+        changed = true
+      }
+      return changed
+    }
+
+    /// The swipe is over and the screen is back in place.
+    mutating func rest() {
+      unshown = 0
+      asked.removeAll()
+    }
+
+    /// The program changed (it left the alternate screen): nothing is
+    /// known about the next one.
+    mutating func forget() {
+      rest()
+      isAnswered = false
+    }
+
+    /// The rows a frame of program output scrolled its region by: the sum
+    /// of `CSI n T` (down, positive) and `CSI n S` (up, negative).
+    static func scrolledLines(in bytes: some Sequence<UInt8>) -> Int {
+      var lines = 0
+      // 0: ground, 1: after ESC, 2: in the parameter of a CSI.
+      var state = 0
+      var parameter = 0
+      var hasDigits = false
+      for byte in bytes {
+        switch state {
+        case 1:
+          state = byte == 0x5B ? 2 : (byte == 0x1B ? 1 : 0)
+          parameter = 0
+          hasDigits = false
+        case 2:
+          if byte >= 0x30, byte <= 0x39 {
+            parameter = min(parameter * 10 + Int(byte - 0x30), 10_000)
+            hasDigits = true
+          } else {
+            if byte == 0x54 { lines += hasDigits ? parameter : 1 }
+            if byte == 0x53 { lines -= hasDigits ? parameter : 1 }
+            state = byte == 0x1B ? 1 : 0
+          }
+        default:
+          if byte == 0x1B { state = 1 }
+        }
+      }
+      return lines
+    }
+  }
+
   /// Wheel reports waiting to be typed, as a net count of rows.
   ///
   /// Wheel reports commute: three rows up and one down scroll the program

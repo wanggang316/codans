@@ -192,7 +192,8 @@ nonisolated final class TerminalScrollProbe: Sendable {
     state.withLock { state in
       guard state.swipe != nil else { return }
       state.swipe?.hitches += 1
-      state.swipe?.worstHitch = max(state.swipe?.worstHitch ?? 0, lateMillis)
+      let worst = state.swipe?.worstHitch ?? 0
+      state.swipe?.worstHitch = max(worst, lateMillis)
     }
   }
 

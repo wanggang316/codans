@@ -146,6 +146,7 @@ final class TerminalScreenModel {
     } else {
       view.feed(byteArray: [UInt8](data)[...])
     }
+    view.programOutputFed(data)
     host?.outputDidArrive()
     queuePromptRead()
   }

@@ -30,7 +30,11 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// direction when the program tracks the mouse.
   var onProgramScroll: ((_ rows: Int, _ wheel: String?) -> Void)?
   private let programPan = UIPanGestureRecognizer()
-  private var programTravel = TerminalProgramScroll.Travel()
+  private var follower = TerminalProgramScroll.Follower()
+  /// Rows the program scrolled inside a synchronized update that is still
+  /// open: SwiftTerm has not drawn them, so the shift must not move yet.
+  private var undrawnScrolledLines = 0
+  private var programSettle: DispatchWorkItem?
   private var programMomentum: CADisplayLink?
   private var programVelocity: CGFloat = 0
   private let hitchMonitor = TerminalScrollHitchMonitor()
@@ -38,7 +42,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// program redraws for every row, and the viewport must not follow the
   /// cursor through those redraws.
   var isScrollingProgram: Bool {
-    programPan.state == .began || programPan.state == .changed || programMomentum != nil
+    programPan.state == .began || programPan.state == .changed || programMomentum != nil || programSettle != nil
   }
   /// The scroll view that zooms this view, whose pan waits for
   /// `programPan` to fail.
@@ -222,7 +226,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     switch programPan.state {
     case .began:
       stopProgramMomentum()
-      programTravel.reset()
+      cancelProgramSettle()
       programPan.setTranslation(.zero, in: self)
     case .changed:
       // In this view's own points: the zoom scales the rows with them.
@@ -230,6 +234,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       programPan.setTranslation(.zero, in: self)
     case .ended:
       startProgramMomentum(velocity: programPan.velocity(in: self).y)
+      if programMomentum == nil { programScrollEnded() }
+    case .cancelled, .failed:
+      programScrollEnded()
     default:
       break
     }
@@ -238,9 +245,16 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   private func scrollProgram(byTravel points: CGFloat) {
     guard showsFullScreenProgram else {
       stopProgramMomentum()
+      forgetProgram()
       return
     }
-    let rows = programTravel.rows(forTravel: points, rowHeight: cellSize.height)
+    cancelProgramSettle()
+    let rows = follower.travel(points, rowHeight: cellSize.height, now: CACurrentMediaTime())
+    shiftForProgramScroll(animated: false)
+    askProgramToScroll(rows)
+  }
+
+  private func askProgramToScroll(_ rows: Int) {
     guard rows != 0 else { return }
     noteUserInput()
     onProgramScroll?(rows, wheelReport(up: rows > 0))
@@ -290,13 +304,80 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     scrollProgram(byTravel: programVelocity * elapsed)
     // UIScrollView's normal deceleration rate, per millisecond.
     programVelocity *= pow(0.998, elapsed * 1000)
-    if abs(programVelocity) < 40 { stopProgramMomentum() }
+    // Shifted by the point, the tail glides to a stop. In whole rows it
+    // would be a row every third of a second by then, so it ends sooner.
+    if abs(programVelocity) < (follower.isAnswered ? 40 : 150) { stopProgramMomentum() }
   }
 
   private func stopProgramMomentum() {
-    programMomentum?.invalidate()
+    guard let link = programMomentum else { return }
+    link.invalidate()
     programMomentum = nil
     programVelocity = 0
+    programScrollEnded()
+  }
+
+  // MARK: - Following the finger by the point
+
+  /// Shifts the screen by the travel the program has not shown yet (see
+  /// `TerminalProgramScroll.Follower`). A transform, like the zoom: it
+  /// never changes `bounds`, which are the grid.
+  private func shiftForProgramScroll(animated: Bool) {
+    let target = CGAffineTransform(translationX: 0, y: follower.offset(rowHeight: cellSize.height))
+    guard transform != target else { return }
+    guard animated else {
+      transform = target
+      return
+    }
+    UIView.animate(
+      withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+    ) { self.transform = target }
+  }
+
+  /// Program output was fed: move the shift back by the rows the program
+  /// scrolled, in the frame that draws them.
+  func programOutputFed(_ data: Data) {
+    guard isScrollingProgram else { return }
+    undrawnScrolledLines += TerminalProgramScroll.Follower.scrolledLines(in: data)
+    guard undrawnScrolledLines != 0, !getTerminal().synchronizedOutputActive else { return }
+    follower.scrolled(lines: undrawnScrolledLines, rowHeight: cellSize.height, now: CACurrentMediaTime())
+    undrawnScrolledLines = 0
+    shiftForProgramScroll(animated: false)
+  }
+
+  /// The finger lifted and the flick, if any, ran out: ask for the row
+  /// nearest to where the screen stopped, then ease what is left away once
+  /// the program had time to answer.
+  private func programScrollEnded() {
+    guard showsFullScreenProgram else {
+      forgetProgram()
+      return
+    }
+    askProgramToScroll(follower.release(rowHeight: cellSize.height, now: CACurrentMediaTime()))
+    cancelProgramSettle()
+    let settle = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.programSettle = nil
+      self.undrawnScrolledLines = 0
+      self.follower.rest()
+      self.shiftForProgramScroll(animated: true)
+    }
+    programSettle = settle
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
+  }
+
+  private func cancelProgramSettle() {
+    programSettle?.cancel()
+    programSettle = nil
+  }
+
+  /// The program left the alternate screen: the next one may not say how
+  /// far it scrolls.
+  private func forgetProgram() {
+    cancelProgramSettle()
+    undrawnScrolledLines = 0
+    follower.forget()
+    shiftForProgramScroll(animated: false)
   }
 
   /// A touch stops a flick, as it stops a scroll view.
@@ -495,6 +576,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// scrollback, so the snapshot bytes that follow start from nothing.
   func resetScreen(cols: Int, rows: Int) {
     feed(byteArray: Self.fullReset[...])
+    forgetProgram()
     setGrid(cols: cols, rows: rows)
   }
 
