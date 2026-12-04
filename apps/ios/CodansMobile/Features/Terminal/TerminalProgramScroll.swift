@@ -97,6 +97,8 @@ nonisolated enum TerminalProgramScroll {
     private var fadedAt: Double = 0
     private static let gainMemory: Double = 0.3
     private static let maxGain: Double = 6
+    /// Travel left on lifting, in rows, too little to ask a row for.
+    private static let restingSlack: CGFloat = 0.15
 
     /// The most rows one update asks a program that answers for. Many
     /// reports at once are what makes Claude Code accelerate, and the next
@@ -179,7 +181,7 @@ nonisolated enum TerminalProgramScroll {
     }
 
     /// The finger lifted and nothing moves any more: the rows that bring
-    /// the program nearest to where the finger stopped.
+    /// the program to the row the finger was heading for.
     mutating func release(rowHeight: CGFloat, now: Double) -> Int {
       guard isAnswered, rowHeight > 0 else { return 0 }
       expire(now: now, rowHeight: rowHeight)
@@ -189,7 +191,10 @@ nonisolated enum TerminalProgramScroll {
       if unshown * direction < 0 { unshown = 0 }
       isReleased = true
       guard stalled == 0 else { return 0 }
-      var rows = Int(wantedRows(rowHeight: rowHeight).rounded())
+      // The row the finger was heading for, not the nearest: the rest of
+      // the shift then eases on the way the finger went, never back.
+      let wanted = wantedRows(rowHeight: rowHeight)
+      var rows = abs(wanted) < Self.restingSlack ? 0 : Int(wanted.rounded(direction < 0 ? .down : .up))
       // Nor are rows already on their way taken back.
       if CGFloat(rows) * direction < 0 { rows = 0 }
       return ask(rows, rowHeight: rowHeight, now: now)

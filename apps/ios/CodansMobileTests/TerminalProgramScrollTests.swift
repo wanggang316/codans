@@ -187,7 +187,7 @@ struct TerminalProgramScrollTests {
   }
 
   @Test
-  func liftingAsksForTheNearestRow() {
+  func liftingAsksForTheRowTheFingerWasHeadingFor() {
     var follower = answeredFollower()
     #expect(follower.travel(10, rowHeight: 14, now: 1) == 0)
     #expect(follower.release(rowHeight: 14, now: 1.01) == 1)
@@ -197,7 +197,13 @@ struct TerminalProgramScrollTests {
     #expect(follower.offset(rowHeight: 14) == 0)
 
     #expect(follower.travel(5, rowHeight: 14, now: 2) == 0)
-    #expect(follower.release(rowHeight: 14, now: 2.01) == 0)
+    #expect(follower.release(rowHeight: 14, now: 2.01) == 1)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 2.03)
+    follower.rest()
+
+    // Too little to ask a row for.
+    #expect(follower.travel(-1, rowHeight: 14, now: 3) == 0)
+    #expect(follower.release(rowHeight: 14, now: 3.01) == 0)
   }
 
   @Test

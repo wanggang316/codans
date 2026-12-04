@@ -136,6 +136,7 @@ final class TerminalScreenModel {
       commands.append(.feed(data))
       return
     }
+    view.programOutputWillFeed()
     let probe = TerminalScrollProbe.shared
     if probe.isMeasuring {
       let start = DispatchTime.now().uptimeNanoseconds

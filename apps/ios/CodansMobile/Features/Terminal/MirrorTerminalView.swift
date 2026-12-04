@@ -41,6 +41,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// Pictures of the rows outside `programRegion`, over this view while it
   /// is shifted.
   private var fixedRowCovers: [UIView] = []
+  /// Blank strips over this view's own rows outside `programRegion`, which
+  /// move with it into the region and would show there twice.
+  private var fixedRowBlinds: [UIView] = []
   /// The mask the shifted view shows through, and where it sits at rest.
   private var scrollWindow: CALayer?
   private var scrollWindowRest: CGRect = .zero
@@ -287,6 +290,13 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     send(data: [])
   }
 
+  /// Program output is about to be fed. While a swipe scrolls the program
+  /// it is drawn in the frame the shift is taken back: a frame later, the
+  /// rows would jump back and forth.
+  func programOutputWillFeed() {
+    if isScrollingProgram { noteUserInput() }
+  }
+
   /// One wheel report at the middle of the screen, in the encoding the
   /// program asked for; nil when it does not track the mouse, or the
   /// encoding is not text (X10 beyond column 95).
@@ -358,22 +368,19 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
 
   private static let shiftEase: TimeInterval = 0.2
 
-  /// Sets the window the shifted screen shows through: the rows of the
-  /// scroll region that are still inside where that region rests. The
-  /// mask is in this view's coordinates, which the shift moves, so it is
-  /// what the region and the region moved back by the shift have in
-  /// common. Rows shifted past the region's edge are cut off, and this
-  /// view's own fixed rows never show: the strip they would have moved
-  /// into stays empty, as past the end of a scroll view.
+  /// Keeps the window the shifted screen shows through over the program's
+  /// scroll region at rest: the mask is in this view's coordinates, which
+  /// the shift moves, so it goes the other way by as much. It is only ever
+  /// moved: a mask that changes size is laid out again every frame, and the
+  /// screen stopped for a third of a second when the finger lifted.
   ///
-  /// While the shift eases away the window is the whole region: the strip
-  /// fills as the rows come back.
+  /// While the shift eases away the window rests on the region, and the
+  /// strip at its edge fills as the rows come back.
   private func moveScrollWindow(toOffset offset: CGFloat, eased: Bool) {
     guard let window = scrollWindow else { return }
-    let shown = eased ? scrollWindowRest : scrollWindowRest.intersection(scrollWindowRest.offsetBy(dx: 0, dy: -offset))
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    window.frame = shown.isNull ? .zero : shown
+    window.position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY - (eased ? 0 : offset))
     CATransaction.commit()
   }
 
@@ -382,7 +389,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// taken before it does, lies over them in the view above. They show
   /// what they showed when the swipe began until it ends.
   private func coverFixedRows() {
-    guard scrollWindow == nil, transform.isIdentity, let superview else { return }
+    guard scrollWindow == nil, let superview else { return }
     // A program that set no region scrolls its whole screen.
     let region = programRegion ?? 1...max(getTerminal().rows, 1)
     let cell = cellSize.height
@@ -393,14 +400,26 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       guard let cover = resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero) else {
         continue
       }
-      cover.frame = convert(rect, to: superview)
+      // Where the rows rest, whatever the shift is now: a region first
+      // learned in the middle of a swipe is covered then.
+      cover.frame = CGRect(
+        x: center.x - bounds.width / 2 + rect.minX - bounds.minX,
+        y: center.y - bounds.height / 2 + rect.minY - bounds.minY,
+        width: rect.width, height: rect.height)
       cover.isUserInteractionEnabled = false
       superview.insertSubview(cover, aboveSubview: self)
       fixedRowCovers.append(cover)
+      // This view's own copy of those rows moves into the region with the
+      // shift. A blank strip over it leaves the region's edge empty there,
+      // as past the end of a scroll view.
+      let blind = UIView(frame: rect)
+      blind.backgroundColor = nativeBackgroundColor
+      blind.isUserInteractionEnabled = false
+      addSubview(blind)
+      fixedRowBlinds.append(blind)
     }
-    // The shifted view shows only its scroll region, and only where that
-    // region is at rest: its own fixed rows, and rows shifted past the
-    // region's edge, would show beside the covers.
+    // The shifted view shows only where its scroll region is at rest:
+    // rows shifted past the region's edge would show beyond the covers.
     let window = CALayer()
     window.backgroundColor = UIColor.black.cgColor
     scrollWindowRest = CGRect(x: bounds.minX, y: top.maxY, width: bounds.width, height: bottom.minY - top.maxY)
@@ -412,6 +431,8 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   private func uncoverFixedRows() {
     fixedRowCovers.forEach { $0.removeFromSuperview() }
     fixedRowCovers.removeAll()
+    fixedRowBlinds.forEach { $0.removeFromSuperview() }
+    fixedRowBlinds.removeAll()
     if scrollWindow != nil {
       layer.mask = nil
       scrollWindow = nil
@@ -426,7 +447,16 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       forgetProgram()
       return
     }
-    if let region = output.region, region.upperBound <= getTerminal().rows { programRegion = region }
+    if let region = output.region, region.upperBound <= getTerminal().rows, region != programRegion {
+      programRegion = region
+      // Learned in the middle of a swipe (the first one after the screen
+      // started over): cover the rows it leaves out from now on.
+      if scrollWindow != nil {
+        uncoverFixedRows()
+        coverFixedRows()
+        moveScrollWindow(toOffset: transform.ty, eased: false)
+      }
+    }
     guard isScrollingProgram else { return }
     undrawnScrolledLines += output.lines
     guard undrawnScrolledLines != 0, !getTerminal().synchronizedOutputActive else { return }
@@ -438,7 +468,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   }
 
   /// The finger lifted and the flick, if any, ran out: ask for the row
-  /// nearest to where the screen stopped, and ease what is left of the
+  /// the finger was heading for, and ease what is left of the
   /// shift away once that row has come, or at once when none was asked for.
   private func programScrollEnded() {
     guard showsFullScreenProgram else {
