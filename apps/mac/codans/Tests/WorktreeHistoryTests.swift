@@ -52,7 +52,8 @@ struct WorktreeHistoryTests {
     backEntries: [HierarchySelection]? = nil,
     current: Int = 3,
     catalog: Catalog? = nil,
-    filters: LockIsolated<[SidebarFilter]> = LockIsolated([])
+    filters: LockIsolated<[SidebarFilter]> = LockIsolated([]),
+    recorded: LockIsolated<[NavigationHistory]> = LockIsolated([])
   ) -> (TestStoreOf<RootFeature>, LockIsolated<WorktreeID?>) {
     var initial = RootFeature.State()
     initial.selection = fixture.selection(current)
@@ -71,9 +72,117 @@ struct WorktreeHistoryTests {
       $0.hierarchyClient.selectWorktree = { worktreeID, _ in
         selected.withValue { $0 = worktreeID }
       }
+      $0.navigationHistoryClient.record = { history in recorded.withValue { $0.append(history) } }
+      // A fresh visit seeds a Tab + Pane in a Worktree that has none.
+      $0.continuousClock = ImmediateClock()
+      $0.hierarchyClient.createTab = { _, _, _ in TabID() }
+      $0.hierarchyClient.openPane = { _, _, _, _, _ in PaneID() }
     }
     store.exhaustivity = .off
     return (store, selected)
+  }
+
+  // MARK: - Persistence (ADR 0011)
+
+  @Test
+  func freshVisitPastTheCapDropsTheOldestBackEntryAndRecordsTheStacks() async {
+    let fixture = Fixture()
+    let recorded = LockIsolated<[NavigationHistory]>([])
+    let full = (0..<NavigationHistory.cap).map { fixture.selection($0 % 3) }
+    let (store, _) = Self.makeStore(fixture, forward: [1], backEntries: full, recorded: recorded)
+
+    await store.send(.selectionChanged(fixture.selection(0)))
+
+    let expectedBack = Array(full.dropFirst()) + [fixture.selection(3)]
+    #expect(store.state.navigationHistoryBack.count == NavigationHistory.cap)
+    #expect(store.state.navigationHistoryBack == expectedBack)
+    #expect(store.state.navigationHistoryForward.isEmpty)
+    #expect(recorded.value.last == NavigationHistory(store.state))
+    #expect(recorded.value.last?.back.count == NavigationHistory.cap)
+  }
+
+  @Test
+  func backStepRecordsBothStacks() async {
+    let fixture = Fixture()
+    let recorded = LockIsolated<[NavigationHistory]>([])
+    let (store, _) = Self.makeStore(fixture, recorded: recorded)
+
+    await store.send(.worktreeHistoryBackRequested)
+    await store.receive(\.sidebar.worktreeRowTapped)
+
+    let entry = { (index: Int) in
+      NavigationHistory.Entry(projectID: fixture.projectID, worktreeID: fixture.ids[index])
+    }
+    #expect(recorded.value == [NavigationHistory(back: [entry(0), entry(1)], forward: [entry(3)])])
+  }
+
+  @Test
+  func emptyStackNavigationRecordsNothing() async {
+    let fixture = Fixture()
+    let recorded = LockIsolated<[NavigationHistory]>([])
+    let (store, _) = Self.makeStore(fixture, back: [], recorded: recorded)
+
+    await store.send(.worktreeHistoryBackRequested)
+    await store.finish()
+
+    #expect(recorded.value.isEmpty)
+  }
+
+  @Test
+  func jumpNeverGrowsTheDestinationPastTheCap() {
+    let fixture = Fixture()
+    var state = RootFeature.State()
+    state.selection = fixture.selection(3)
+    state.navigationHistoryBack = [fixture.selection(0)]
+    state.navigationHistoryForward = (0..<NavigationHistory.cap).map { fixture.selection($0 % 3) }
+
+    RootFeature.navigateHistory(
+      &state, jump: .back(offset: 0), landable: WorktreeHistoryLanding.landableWorktreeIDs(in: fixture.catalog))
+
+    #expect(state.navigationHistoryForward.count == NavigationHistory.cap)
+    #expect(state.navigationHistoryForward.last == fixture.selection(3))
+  }
+
+  @Test
+  func restoredStacksRoundTripThroughTheStore() throws {
+    let fixture = Fixture()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("navigation-history-store-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("navigation-history.json")
+
+    var before = RootFeature.State()
+    before.navigationHistoryBack = [fixture.selection(0), fixture.selection(1)]
+    before.navigationHistoryForward = [fixture.selection(3)]
+    let writer = NavigationHistoryStore(fileURL: url)
+    writer.record(NavigationHistory(before))
+    writer.flush()
+
+    var after = RootFeature.State()
+    after.restoreNavigationHistory(NavigationHistoryStore(fileURL: url).history.pruned(to: fixture.catalog))
+    #expect(after.navigationHistoryBack == before.navigationHistoryBack)
+    #expect(after.navigationHistoryForward == before.navigationHistoryForward)
+  }
+
+  @Test
+  func corruptFileStartsEmptyAndTheNextChangeWritesAValidFile() throws {
+    let fixture = Fixture()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("navigation-history-store-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("navigation-history.json")
+    try Data("garbage".utf8).write(to: url)
+
+    let store = NavigationHistoryStore(fileURL: url)
+    #expect(store.history == .empty)
+
+    let next = NavigationHistory(
+      back: [NavigationHistory.Entry(projectID: fixture.projectID, worktreeID: fixture.ids[0])], forward: [])
+    store.record(next)
+    store.flush()
+    #expect(NavigationHistoryStore(fileURL: url).history == next)
   }
 
   @Test

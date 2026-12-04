@@ -512,6 +512,9 @@ final class AppState {
   /// debounced JSON write to `~/.codans/state/notifications.json` and
   /// the in-memory unread state outlive any individual scene transition.
   let notificationStore: NotificationStore
+  /// Owner of `navigation-history.json`: the Back / Forward stacks that
+  /// survive a restart (ADR 0011).
+  let navigationHistoryStore: NavigationHistoryStore
   /// Per-level roll-up derivation; views read `notificationRollup.current`
   /// to render indicators. Created in `bringUp` once `hierarchyManager`
   /// can be queried for focus state.
@@ -703,6 +706,7 @@ final class AppState {
     self.shortcutsStore = shortcutsStore
     DiffWindowManager.shared.shortcutsStore = shortcutsStore
     self.notificationStore = NotificationStore()
+    self.navigationHistoryStore = NavigationHistoryStore()
     self.worktreeStatusMonitor = .live()
     self.worktreeLocalDiffMonitor = .live()
     self.worktreeHeadWatcher = WorktreeHeadWatcher()
@@ -906,10 +910,15 @@ final class AppState {
       hierarchy: manager, hierarchyClient: hierarchy, settingsStore: settings, engine: engine)
     self.workflowEngine = workflowEngine
     workflowCatalog.follow(hierarchyManager)
-    self.store = Store(initialState: RootFeature.State()) {
+    var initialState = RootFeature.State()
+    // Drop entries of Worktrees deleted while the app was quit; archived
+    // ones stay. The selection itself still comes from the catalog.
+    initialState.restoreNavigationHistory(navigationHistoryStore.history.pruned(to: manager.catalog))
+    self.store = Store(initialState: initialState) {
       RootFeature()
     } withDependencies: {
       $0.hierarchyClient = hierarchy
+      $0.navigationHistoryClient = .live(store: self.navigationHistoryStore)
       $0.workspaceClient = workspaceClient
       $0.handoffClient = .live(
         handlers: handoffHandlers,
@@ -2096,6 +2105,7 @@ final class AppState {
     settingsStore.flush()
     shortcutsStore.flush()
     notificationStore.flush()
+    navigationHistoryStore.flush()
     catalogStore.flushPending()
     // Safety net for the SessionStore: the canonical quit path calls
     // `detachAllForQuit` → `coordinator.replace` → `saveNow` which already
