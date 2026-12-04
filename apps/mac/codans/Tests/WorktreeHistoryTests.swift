@@ -166,6 +166,32 @@ struct WorktreeHistoryTests {
   }
 
   @Test
+  func quitFlushRetriesADebouncedWriteThatFailed() async throws {
+    let fixture = Fixture()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("navigation-history-store-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let url = directory.appendingPathComponent("navigation-history.json")
+    let store = NavigationHistoryStore(fileURL: url, debounceWindow: .milliseconds(10))
+
+    // A read-only directory makes the debounced atomic write fail.
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+    let history = NavigationHistory(
+      back: [NavigationHistory.Entry(projectID: fixture.projectID, worktreeID: fixture.ids[0])], forward: [])
+    store.record(history)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+    store.flush()
+    #expect(NavigationHistoryStore(fileURL: url).history == history)
+  }
+
+  @Test
   func corruptFileStartsEmptyAndTheNextChangeWritesAValidFile() throws {
     let fixture = Fixture()
     let directory = FileManager.default.temporaryDirectory

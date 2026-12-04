@@ -913,7 +913,9 @@ final class AppState {
     var initialState = RootFeature.State()
     // Drop entries of Worktrees deleted while the app was quit; archived
     // ones stay. The selection itself still comes from the catalog.
-    initialState.restoreNavigationHistory(navigationHistoryStore.history.pruned(to: manager.catalog))
+    let restoredHistory = navigationHistoryStore.history.pruned(to: manager.catalog)
+    navigationHistoryStore.record(restoredHistory)
+    initialState.restoreNavigationHistory(restoredHistory)
     self.store = Store(initialState: initialState) {
       RootFeature()
     } withDependencies: {

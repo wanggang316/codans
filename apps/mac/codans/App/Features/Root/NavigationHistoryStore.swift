@@ -17,6 +17,9 @@ final class NavigationHistoryStore {
   /// are then dropped so the original survives.
   private var persistenceEnabled = true
   private var pendingSaveTask: Task<Void, Never>?
+  /// True from a change until a write of it succeeds, so `flush()` on quit
+  /// retries a debounced write that failed.
+  private var hasUnsavedChanges = false
   private let logger = Logger(
     subsystem: "com.gumpw.codans.persistence",
     category: "navigation-history"
@@ -45,15 +48,15 @@ final class NavigationHistoryStore {
     let capped = history.capped()
     guard capped != self.history else { return }
     self.history = capped
+    hasUnsavedChanges = true
     scheduleSave()
   }
 
   /// Cancels a pending debounced write and writes the current history now.
   func flush() {
-    let hadPendingSave = pendingSaveTask != nil
     pendingSaveTask?.cancel()
     pendingSaveTask = nil
-    guard persistenceEnabled, hadPendingSave else { return }
+    guard persistenceEnabled, hasUnsavedChanges else { return }
     save(history)
   }
 
@@ -73,8 +76,10 @@ final class NavigationHistoryStore {
   private func save(_ history: NavigationHistory) {
     do {
       try NavigationHistoryFile.save(history, to: fileURL)
+      // A newer change may have landed while this snapshot waited.
+      if history == self.history { hasUnsavedChanges = false }
     } catch {
-      // Keep the existing file; the next change retries with the in-memory history.
+      // Keep the existing file; the next change or `flush()` retries.
       logger.error("Failed to save navigation history: \(String(describing: error), privacy: .public)")
     }
   }
