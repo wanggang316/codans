@@ -452,8 +452,20 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       // Learned in the middle of a swipe (the first one after the screen
       // started over): cover the rows it leaves out from now on.
       if scrollWindow != nil {
+        // A cover taken now is a picture of the blank strip over the rows
+        // it should show, so one already lying where it belongs is kept.
+        let old = fixedRowCovers
+        fixedRowCovers.removeAll()
         uncoverFixedRows()
         coverFixedRows()
+        for cover in old {
+          if let index = fixedRowCovers.firstIndex(where: { $0.frame.equalTo(cover.frame) }) {
+            fixedRowCovers[index].removeFromSuperview()
+            fixedRowCovers[index] = cover
+          } else {
+            cover.removeFromSuperview()
+          }
+        }
         moveScrollWindow(toOffset: transform.ty, eased: false)
       }
     }
@@ -477,9 +489,31 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     }
     askProgramToScroll(follower.release(rowHeight: cellSize.height, now: CACurrentMediaTime()))
     cancelProgramSettle()
-    let settle = DispatchWorkItem { [weak self] in self?.settleProgramScroll() }
+    settleProgramScroll(after: follower.isWaitingForAnswer ? Self.settleWait : 0, insisting: true)
+  }
+
+  private static let settleWait: TimeInterval = 0.25
+
+  /// Settles once `delay` has passed with no answer. `insisting`, travel
+  /// the program still has not shown is asked for once more first: easing
+  /// it away would move the screen back the way it came.
+  private func settleProgramScroll(after delay: TimeInterval, insisting: Bool) {
+    cancelProgramSettle()
+    let settle = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      if insisting {
+        let rows = follower.insist(rowHeight: cellSize.height, now: CACurrentMediaTime())
+        if rows != 0 {
+          noteUserInput()
+          askProgramToScroll(rows)
+          settleProgramScroll(after: Self.settleWait, insisting: false)
+          return
+        }
+      }
+      settleProgramScroll()
+    }
     programSettle = settle
-    DispatchQueue.main.asyncAfter(deadline: .now() + (follower.isWaitingForAnswer ? 0.25 : 0), execute: settle)
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: settle)
   }
 
   private func settleProgramScroll() {

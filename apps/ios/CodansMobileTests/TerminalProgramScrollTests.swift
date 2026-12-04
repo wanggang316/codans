@@ -220,6 +220,19 @@ struct TerminalProgramScrollTests {
   }
 
   @Test
+  func travelStillOwedAfterLiftingIsAskedForOnceMore() {
+    var follower = answeredFollower()
+    #expect(follower.travel(40, rowHeight: 14, now: 1) == 2)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 1.02)
+    #expect(follower.release(rowHeight: 14, now: 1.03) == 1)
+    // Neither report left is answered: 26 pt are still owed.
+    #expect(follower.insist(rowHeight: 14, now: 1.3) == 2)
+    follower.scrolled(lines: 2, rowHeight: 14, now: 1.32)
+    #expect(follower.offset(rowHeight: 14) == -2)
+    #expect(follower.insist(rowHeight: 14, now: 1.6) == 0)
+  }
+
+  @Test
   func scrolledLinesAreReadFromTheProgramsOutput() {
     func lines(_ text: String) -> Int { TerminalProgramScroll.Follower.scrolledLines(in: Array(text.utf8)) }
     // Claude Code's redraw: a synchronized update that scrolls a region.

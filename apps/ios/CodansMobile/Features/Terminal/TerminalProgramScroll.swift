@@ -200,6 +200,15 @@ nonisolated enum TerminalProgramScroll {
       return ask(rows, rowHeight: rowHeight, now: now)
     }
 
+    /// The rows asked for on lifting brought less than the finger's travel
+    /// (a program that scrolls fewer rows a report once reports slow down):
+    /// what is still owed, asked for anew. Zero when nothing is.
+    mutating func insist(rowHeight: CGFloat, now: Double) -> Int {
+      guard isAnswered, isReleased, stalled == 0, rowHeight > 0, unshown * direction > 0 else { return 0 }
+      asked.removeAll()
+      return release(rowHeight: rowHeight, now: now)
+    }
+
     private mutating func ask(_ rows: Int, rowHeight: CGFloat, now: Double) -> Int {
       guard rows != 0 else { return 0 }
       if isAnswered {
