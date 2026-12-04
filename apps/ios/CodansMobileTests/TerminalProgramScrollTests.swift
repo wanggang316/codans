@@ -103,9 +103,9 @@ struct TerminalProgramScrollTests {
     #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
     // One report, four rows: Claude Code accelerates.
     follower.scrolled(lines: 4, rowHeight: 14, now: 1.02)
-    // The rows are 42 pt ahead of the finger; the shift holds them back as
-    // far as it goes.
-    #expect(follower.offset(rowHeight: 14) == -28)
+    // The rows are 42 pt ahead of the finger. The screen is not shifted
+    // back against the finger.
+    #expect(follower.offset(rowHeight: 14) == 0)
     // Nothing is asked for, either way, until the finger has caught up.
     #expect(follower.travel(28, rowHeight: 14, now: 1.03) == 0)
     #expect(follower.travel(14, rowHeight: 14, now: 1.04) == 0)
@@ -119,7 +119,8 @@ struct TerminalProgramScrollTests {
     for step in 0..<20 { _ = follower.travel(14, rowHeight: 14, now: 1 + Double(step) * 0.01) }
     #expect(follower.offset(rowHeight: 14) == TerminalProgramScroll.Follower.maxOffsetRows * 14)
     // Unanswered reports are taken as done after the wait.
-    #expect(follower.expire(now: 3, rowHeight: 14))
+    let expired = follower.expire(now: 3, rowHeight: 14)
+    #expect(expired)
     #expect(abs(follower.offset(rowHeight: 14)) <= TerminalProgramScroll.Follower.maxOffsetRows * 14)
     // Turning back is not held up by what the end swallowed.
     #expect(follower.travel(-42, rowHeight: 14, now: 3.01) < 0)
@@ -149,6 +150,19 @@ struct TerminalProgramScrollTests {
     // Not scrolls: text, other sequences, and a mouse tracking `T` with
     // several parameters.
     #expect(lines("3T 2S\u{1B}[2;28r\u{1B}[1;2;3;4;5T\u{1B}[?2026l") == 0)
+  }
+
+  @Test
+  func theRegionAndAScreenSwitchAreReadFromTheProgramsOutput() {
+    func read(_ text: String) -> TerminalProgramScroll.Follower.Output {
+      TerminalProgramScroll.Follower.read(Array(text.utf8))
+    }
+    #expect(read("\u{1B}[2;28r\u{1B}[1T").region == 2...28)
+    // A reset region (`CSI r`) keeps the last one set.
+    #expect(read("\u{1B}[r").region == nil)
+    #expect(!read("\u{1B}[?2026h\u{1B}[?25l").switchesScreen)
+    #expect(read("\u{1B}[?1049l").switchesScreen)
+    #expect(read("\u{1B}[?1049h\u{1B}[?1000h").switchesScreen)
   }
 
   @Test

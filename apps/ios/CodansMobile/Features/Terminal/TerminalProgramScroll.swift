@@ -74,6 +74,15 @@ nonisolated enum TerminalProgramScroll {
     private var asked: [Report] = []
     /// Whether the program's output says how far it scrolled.
     private(set) var isAnswered = false
+    /// Which way the finger last moved: 1 toward earlier content, -1 the
+    /// other way, 0 before it moved.
+    private var direction: CGFloat = 0
+    /// The finger lifted: what is left of the shift is being eased away.
+    private var isReleased = false
+    /// The most rows one update asks a program that answers for. Many
+    /// reports at once are what makes Claude Code accelerate, and the next
+    /// update can ask again 16 ms later.
+    static let maxAnsweredRowsPerUpdate = 4
 
     /// Rows asked for and not shown yet. Before the program is known to
     /// answer, a row counts as shown once it is asked for.
@@ -82,6 +91,10 @@ nonisolated enum TerminalProgramScroll {
     /// How far to shift the screen, in points.
     func offset(rowHeight: CGFloat) -> CGFloat {
       guard isAnswered else { return 0 }
+      // A program that ran ahead of the finger is not pulled back: shifting
+      // the screen against the finger reads as a jump the wrong way. Once
+      // the finger lifted there is no such way, and the rest eases out.
+      if !isReleased, unshown * direction < 0 { return 0 }
       let limit = Self.maxOffsetRows * rowHeight
       return max(-limit, min(limit, unshown))
     }
@@ -92,11 +105,14 @@ nonisolated enum TerminalProgramScroll {
       guard rowHeight > 0 else { return 0 }
       expire(now: now, rowHeight: rowHeight)
       unshown += points
+      isReleased = false
+      if points != 0 { direction = points > 0 ? 1 : -1 }
       let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
       var rows = Int(wanted.rounded(.towardZero))
       // Never against the finger: a program that ran ahead is waited for.
       if isAnswered, points != 0, (rows > 0) != (points > 0) { rows = 0 }
-      rows = max(-maxRowsPerUpdate, min(maxRowsPerUpdate, rows))
+      let most = isAnswered ? Self.maxAnsweredRowsPerUpdate : maxRowsPerUpdate
+      rows = max(-most, min(most, rows))
       return ask(rows, rowHeight: rowHeight, now: now)
     }
 
@@ -105,6 +121,7 @@ nonisolated enum TerminalProgramScroll {
     mutating func release(rowHeight: CGFloat, now: Double) -> Int {
       guard isAnswered, rowHeight > 0 else { return 0 }
       expire(now: now, rowHeight: rowHeight)
+      isReleased = true
       let wanted = (unshown - CGFloat(askedRows) * rowHeight) / rowHeight
       return ask(Int(wanted.rounded()), rowHeight: rowHeight, now: now)
     }
@@ -169,7 +186,12 @@ nonisolated enum TerminalProgramScroll {
     mutating func rest() {
       unshown = 0
       asked.removeAll()
+      direction = 0
+      isReleased = false
     }
+
+    /// Whether a report is still waiting for the program's scroll.
+    var isWaitingForAnswer: Bool { isAnswered && !asked.isEmpty }
 
     /// The program changed (it left the alternate screen): nothing is
     /// known about the next one.
@@ -178,34 +200,61 @@ nonisolated enum TerminalProgramScroll {
       isAnswered = false
     }
 
-    /// The rows a frame of program output scrolled its region by: the sum
-    /// of `CSI n T` (down, positive) and `CSI n S` (up, negative).
-    static func scrolledLines(in bytes: some Sequence<UInt8>) -> Int {
+    /// What a frame of program output says about scrolling.
+    struct Output: Equatable {
+      /// Rows the program scrolled its region by: the sum of `CSI n T`
+      /// (down, positive) and `CSI n S` (up, negative).
       var lines = 0
-      // 0: ground, 1: after ESC, 2: in the parameter of a CSI.
+      /// The scroll region it last set (`CSI top ; bottom r`), as 1-based
+      /// rows; nil when the frame sets none.
+      var region: ClosedRange<Int>?
+      /// Whether it enters or leaves the alternate screen (`CSI ? 1049`):
+      /// another program is about to draw.
+      var switchesScreen = false
+    }
+
+    static func scrolledLines(in bytes: some Sequence<UInt8>) -> Int { read(bytes).lines }
+
+    static func read(_ bytes: some Sequence<UInt8>) -> Output {
+      var output = Output()
+      // 0: ground, 1: after ESC, 2: in the parameters of a CSI.
       var state = 0
-      var parameter = 0
+      var parameters: [Int] = []
       var hasDigits = false
+      var isPrivate = false
       for byte in bytes {
         switch state {
         case 1:
           state = byte == 0x5B ? 2 : (byte == 0x1B ? 1 : 0)
-          parameter = 0
+          parameters = [0]
           hasDigits = false
+          isPrivate = false
         case 2:
           if byte >= 0x30, byte <= 0x39 {
-            parameter = min(parameter * 10 + Int(byte - 0x30), 10_000)
+            parameters[parameters.count - 1] = min(parameters[parameters.count - 1] * 10 + Int(byte - 0x30), 10_000)
             hasDigits = true
+          } else if byte == 0x3B, parameters.count < 4 {
+            parameters.append(0)
+          } else if byte == 0x3F, !hasDigits, parameters.count == 1 {
+            isPrivate = true
           } else {
-            if byte == 0x54 { lines += hasDigits ? parameter : 1 }
-            if byte == 0x53 { lines -= hasDigits ? parameter : 1 }
+            let count = hasDigits ? parameters[0] : 1
+            switch byte {
+            case 0x54 where !isPrivate && parameters.count == 1: output.lines += count
+            case 0x53 where !isPrivate && parameters.count == 1: output.lines -= count
+            case 0x72 where !isPrivate && parameters.count == 2 && parameters[0] >= 1 && parameters[1] > parameters[0]:
+              output.region = parameters[0]...parameters[1]
+            case 0x68, 0x6C:
+              if isPrivate, parameters.contains(1049) { output.switchesScreen = true }
+            default: break
+            }
             state = byte == 0x1B ? 1 : 0
           }
         default:
           if byte == 0x1B { state = 1 }
         }
       }
-      return lines
+      return output
     }
   }
 
