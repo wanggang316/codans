@@ -823,10 +823,11 @@ struct TerminalStreamFeature {
       return .none
     }
     guard !state.isProgramScrollPaced, state.programScrollsInFlight < Self.maxProgramScrollsInFlight,
-      let reports = state.programScroll.take()
+      case let rows = state.programScroll.rows, let reports = state.programScroll.take()
     else { return .none }
     state.isProgramScrollPaced = true
     state.programScrollsInFlight += 1
+    let stamp = TerminalScrollProbe.shared.sent(rows: rows)
     let typeBytes = remoteClient.typeBytes
     let paneID = state.paneID
     return .merge(
@@ -837,8 +838,10 @@ struct TerminalStreamFeature {
       .cancellable(id: CancelID.programScrollPace(state.instance), cancelInFlight: true),
       .run { send in
         try await typeBytes(paneID, Data(reports.utf8))
+        TerminalScrollProbe.shared.answered(stamp, failed: false)
         await send(.programScrollSent(nil))
       } catch: { error, send in
+        TerminalScrollProbe.shared.answered(stamp, failed: true)
         await send(.programScrollSent(RemoteFailure(error)))
       }
       .cancellable(id: CancelID.programScroll(state.instance))

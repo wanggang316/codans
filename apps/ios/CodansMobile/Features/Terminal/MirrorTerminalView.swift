@@ -33,6 +33,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   private var programTravel = TerminalProgramScroll.Travel()
   private var programMomentum: CADisplayLink?
   private var programVelocity: CGFloat = 0
+  private let hitchMonitor = TerminalScrollHitchMonitor()
   /// Whether a swipe or its flick is scrolling a full-screen program. The
   /// program redraws for every row, and the viewport must not follow the
   /// cursor through those redraws.
@@ -243,6 +244,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     guard rows != 0 else { return }
     noteUserInput()
     onProgramScroll?(rows, wheelReport(up: rows > 0))
+    // After the report left: the monitor stops itself while no swipe is
+    // being measured.
+    hitchMonitor.start()
   }
 
   /// Tells SwiftTerm the user just acted, so it draws what the program

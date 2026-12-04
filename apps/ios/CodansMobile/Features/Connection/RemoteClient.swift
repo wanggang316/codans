@@ -418,6 +418,7 @@ private actor LiveRemoteSessions {
     let elapsed = (ContinuousClock.now - started).components
     let millis = Int(elapsed.seconds) * 1000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
     let muxUse = self.mux == nil ? "none" : (muxFirst ? "direct" : "after hello")
+    TerminalScrollProbe.shared.setRoute((route == .relay ? "relay" : "lan") + (self.mux == nil ? "" : "+mux"))
     Self.logger.info(
       "session opened in \(millis) ms (\(candidates.count) candidates, mux \(muxUse, privacy: .public))"
     )
