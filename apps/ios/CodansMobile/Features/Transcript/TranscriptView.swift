@@ -60,9 +60,12 @@ struct TranscriptView: View {
         }
       }
       .scrollTargetLayout()
-      .padding(.horizontal, Theme.Space.md)
       .padding(.vertical, Theme.Space.sm)
     }
+    // A margin, not padding on the rows: the list keeps its place by a
+    // row's frame, and a row inset by padding pulls the list sideways
+    // by the inset when the layout changes.
+    .contentMargins(.horizontal, Theme.Space.md, for: .scrollContent)
     .defaultScrollAnchor(.bottom)
     .scrollPosition($position)
     .scrollDismissesKeyboard(.interactively)
