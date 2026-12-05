@@ -35,6 +35,9 @@ struct CommandPaletteFeature {
     /// Git Platform of the selected Worktree, set by the parent on open. Picks the labels of
     /// the "Open PR on GitHub" / "Open MR on GitLab" items; `nil` keeps the GitHub labels.
     var gitPlatform: GitPlatformKind?
+    /// Pull Request state of every Worktree, set by the parent on open. The
+    /// worktree switch rows draw it in their icon.
+    var worktreeStatus = CommandPaletteItems.WorktreeStatus()
   }
 
   enum Action: Equatable {
@@ -73,6 +76,7 @@ struct CommandPaletteFeature {
       case .appeared(let selection, let catalog, let descriptors, let recency, let paneID, let precise):
         state.focusedPaneID = paneID
         let gitPlatform = state.gitPlatform
+        let worktreeStatus = state.worktreeStatus
         state.recency = recency
         state.isIndexed = false
         state.items = []
@@ -91,7 +95,8 @@ struct CommandPaletteFeature {
               editorDescriptors: descriptors,
               focusedPaneID: paneID,
               paneFocusPrecise: precise,
-              gitPlatform: gitPlatform
+              gitPlatform: gitPlatform,
+              worktreeStatus: worktreeStatus
             )
           }
           await send(.indexed(items))

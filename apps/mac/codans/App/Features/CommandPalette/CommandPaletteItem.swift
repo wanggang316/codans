@@ -13,8 +13,8 @@ struct CommandPaletteItem: Equatable, Identifiable {
   let subtitle: String?
   /// Extra text matched by the fuzzy scorer at title-level priority but
   /// never shown in the row. Lets an item rank on terms absent from its
-  /// visible title — e.g. a "Switch to Worktree: <name>" item carries its
-  /// Project name here so a Project-name query surfaces it instead of
+  /// visible title — e.g. a worktree switch item carries its Project name
+  /// and "switch worktree" here so a Project-name query surfaces it instead of
   /// burying it in the lower subtitle band. `nil` matches the title only.
   let searchText: String?
   /// Extra whole terms matched like `searchText`, each scored on its own so a
@@ -40,10 +40,22 @@ struct CommandPaletteItem: Equatable, Identifiable {
   /// Host display authority (`user@host[:port]`) of the Remote Project this
   /// item switches to. When set, the row shows the Remote Project marker.
   let remoteAuthority: String?
+  /// Set on a worktree switch item: the row draws the Worktree the way the
+  /// detail header does instead of the generic glyph + title + subtitle.
+  let worktreeRow: WorktreeRow?
   /// Position in the sidebar (Project, then Worktree row). Breaks ties
   /// between same-score items so one Project's items stay together.
   let sidebarOrder: SidebarOrder?
   let kind: Kind
+
+  /// Open-time snapshot of a switch target. Unread state is not here: the
+  /// row reads it live from the notification rollup, as the header does.
+  struct WorktreeRow: Equatable {
+    let worktreeID: WorktreeID
+    let identity: WorktreeIdentity
+    let snapshot: PullRequestSnapshot?
+    let gitPlatformKind: GitPlatformKind?
+  }
 
   struct SidebarOrder: Comparable {
     let project: Int
@@ -66,6 +78,7 @@ struct CommandPaletteItem: Equatable, Identifiable {
     priorityTier: Int = 100,
     hiddenWhenQueryEmpty: Bool = false,
     remoteAuthority: String? = nil,
+    worktreeRow: WorktreeRow? = nil,
     sidebarOrder: SidebarOrder? = nil,
     kind: Kind
   ) {
@@ -80,6 +93,7 @@ struct CommandPaletteItem: Equatable, Identifiable {
     self.priorityTier = priorityTier
     self.hiddenWhenQueryEmpty = hiddenWhenQueryEmpty
     self.remoteAuthority = remoteAuthority
+    self.worktreeRow = worktreeRow
     self.sidebarOrder = sidebarOrder
     self.kind = kind
   }
