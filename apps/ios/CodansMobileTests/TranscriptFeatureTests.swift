@@ -132,7 +132,8 @@ struct TranscriptFeatureTests {
 
     await store.send(
       .olderLoaded(
-        sessionID: "S1", .success(IPC.AgentTranscriptSnapshot(state: .ready, sessionID: "S1", items: [Self.item("a")])))
+        sessionID: "S1",
+        .success(IPC.AgentTranscriptSnapshot(state: .ready, sessionID: "S1", items: [Self.item("a")])))
     ) {
       $0.isLoadingOlder = false
     }

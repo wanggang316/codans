@@ -999,13 +999,14 @@ _codans_agent() {
             'list:List agent profiles with their agent, enabled state, and launch command.'
             'status:List every pane running an agent with its runtime state.'
             'wait:Block until a pane'\''s agent reaches a state.'
+            'transcript:Print the newest rows of the conversation of the agent in a pane.'
             'launch:Start an agent profile in a worktree.'
         )
         _describe -V subcommand subcommands && ret=0
         ;;
     arg)
         case "${words[1]}" in
-        list|status|wait|launch)
+        list|status|wait|transcript|launch)
             "_codans_agent_${words[1]}" && ret=0
             ;;
         esac
@@ -1053,6 +1054,22 @@ _codans_agent_wait() {
         ':pane:'
         '--until[Condition\: idle, working, blocked, done, error, changed, or exit.]:until:{__codans_complete "${___until[@]}"}'
         '--wait-timeout[Seconds to wait before giving up (1 through 600, default 60).]:wait-timeout:'
+        '--version[Show the version.]'
+        '(-h --help)'{-h,--help}'[Show help information.]'
+    )
+    _arguments -w -s -S : "${arg_specs[@]}" && ret=0
+
+    return "${ret}"
+}
+
+_codans_agent_transcript() {
+    local -i ret=1
+    local -ar arg_specs=(
+        '--json[Emit JSON on stdout instead of human-readable text.]'
+        '--socket[Override the socket path (default\: $CODANS_SOCKET_PATH → Debug /tmp/codans-dev-<uid>.sock, Release /tmp/codans-<uid>.sock).]:socket:'
+        '--timeout[Client-side timeout in seconds for a single unary call.]:timeout:'
+        ':pane:'
+        '--limit[At least this many of the newest rows (default 80, at most 400).]:limit:'
         '--version[Show the version.]'
         '(-h --help)'{-h,--help}'[Show help information.]'
     )

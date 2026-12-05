@@ -1346,13 +1346,13 @@ _codans_agent() {
     unset 'unparsed_words[0]'
     unparsed_words=("${unparsed_words[@]}")
     case "${subcommand}" in
-    list|status|wait|launch)
+    list|status|wait|transcript|launch)
         # Offer subcommand argument completions
         "_codans_agent_${subcommand}"
         ;;
     *)
         # Offer subcommand completions
-        COMPREPLY+=($(compgen -W 'list status wait launch' -- "${cur}"))
+        COMPREPLY+=($(compgen -W 'list status wait transcript launch' -- "${cur}"))
         ;;
     esac
 }
@@ -1413,6 +1413,27 @@ _codans_agent_wait() {
         return
         ;;
     '--wait-timeout')
+        return
+        ;;
+    esac
+}
+
+_codans_agent_transcript() {
+    repeating_flags=()
+    non_repeating_flags=(--json --version -h --help)
+    repeating_options=()
+    non_repeating_options=(--socket --timeout --limit)
+    __codans_offer_flags_options 1
+
+    # Offer option value completions
+    case "${prev}" in
+    '--socket')
+        return
+        ;;
+    '--timeout')
+        return
+        ;;
+    '--limit')
         return
         ;;
     esac

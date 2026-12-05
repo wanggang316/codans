@@ -244,40 +244,16 @@ enum DemoMode {
             continuation.onTermination = { _ in task.cancel() }
           }
         },
-        attachTranscript: { paneID in
-          AsyncThrowingStream { continuation in
-            guard paneID == DemoFixtures.paneID("claude") else {
-              continuation.yield(
-                IPC.AgentTranscriptFrame(
-                  seq: 1, payload: .reset(IPC.AgentTranscriptSnapshot(state: .unavailable, reason: "noAgent"))))
-              return
-            }
-            continuation.yield(IPC.AgentTranscriptFrame(seq: 1, payload: .reset(DemoFixtures.transcript)))
-            guard chat == "busy" else { return }
-            let task = Task {
-              var seq = 2
-              while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                continuation.yield(
-                  IPC.AgentTranscriptFrame(seq: seq, payload: .append(DemoFixtures.transcriptStep(seq))))
-                seq += 1
-              }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-          }
-        },
+        attachTranscript: { DemoFixtures.transcriptStream(for: $0, busy: chat == "busy") },
         readTranscript: { _, _, _ in IPC.AgentTranscriptSnapshot(state: .ready) },
-        setSeatSize: { _, _ in },
-        claimSize: { _, _ in },
-        typeBytes: { _, _ in },
+        setSeatSize: { _, _ in }, claimSize: { _, _ in }, typeBytes: { _, _ in },
         sendEvents: { _, events in
           if notOpen { throw RemoteFailure(.unsupported, "pane not open on the Mac") }
           return IPC.TerminalSendEventsResult(delivered: events.count, rejected: [])
         },
         createTab: { _, _ in DemoFixtures.paneID("build") },
         splitPane: { _, _ in DemoFixtures.paneID("server") },
-        renameTab: { _, _ in },
-        closeTab: { _ in }, closePane: { _ in },
+        renameTab: { _, _ in }, closeTab: { _ in }, closePane: { _ in },
         activateTab: { _ in }, renameWorktree: { _, _, _ in }, setWorktreePinned: { _, _, _ in },
         archiveWorktree: { _, _ in try await Task.sleep(for: .seconds(2)) }
       )
@@ -466,10 +442,12 @@ nonisolated enum DemoFixtures {
   static let transcript = IPC.AgentTranscriptSnapshot(
     state: .ready, agent: "claude-code", sessionID: "D0000000-0000-0000-0000-0000000000C1",
     items: [
-      AgentTranscriptItem(id: "d1#0", kind: .user, text: "The reconnect banner flickers when the Mac wakes up. Can you look?"),
+      AgentTranscriptItem(
+        id: "d1#0", kind: .user, text: "The reconnect banner flickers when the Mac wakes up. Can you look?"),
       AgentTranscriptItem(
         id: "d2#0", kind: .assistant,
-        text: "I'll start with where the banner is shown.\n\nTwo things decide it:\n\n- `phase`, set by the reducer\n- the **grace period** before the banner appears"),
+        text: "I'll start with where the banner is shown.\n\nTwo things decide it:\n\n"
+          + "- `phase`, set by the reducer\n- the **grace period** before the banner appears"),
       AgentTranscriptItem(
         id: "d3#0", kind: .toolCall, toolUseID: "t1", toolName: "Grep", toolSummary: "ReconnectBanner"),
       AgentTranscriptItem(
@@ -480,14 +458,16 @@ nonisolated enum DemoFixtures {
         toolSummary: "Features/Connection/ConnectionFeature.swift"),
       AgentTranscriptItem(
         id: "d6#0", kind: .toolResult, text: "The file has been updated.", toolUseID: "t2",
-        diff: "@@ -212,3 +212,4 @@\n       state.phase = .reconnecting\n-      return .none\n+      return .run { send in\n+        try await clock.sleep(for: .milliseconds(600))\n       }"),
+        diff: "@@ -212,3 +212,4 @@\n       state.phase = .reconnecting\n-      return .none\n"
+          + "+      return .run { send in\n+        try await clock.sleep(for: .milliseconds(600))\n       }"),
       AgentTranscriptItem(
         id: "d7#0", kind: .toolCall, toolUseID: "t3", toolName: "Bash", toolSummary: "make ios-test"),
       AgentTranscriptItem(
         id: "d8#0", kind: .toolResult, text: "error: no such module 'CodansRemote'", toolUseID: "t3", isError: true),
       AgentTranscriptItem(
         id: "d9#0", kind: .assistant,
-        text: "The test target needs regenerating first.\n\n```bash\nmake ios-generate && make ios-test\n```\n\nAfter that the 42 tests pass, and the banner waits 600 ms before it shows."),
+        text: "The test target needs regenerating first.\n\n```bash\nmake ios-generate && make ios-test\n```\n\n"
+          + "After that the 42 tests pass, and the banner waits 600 ms before it shows."),
     ])
 
   static func transcriptStep(_ step: Int) -> [AgentTranscriptItem] {
@@ -496,6 +476,32 @@ nonisolated enum DemoFixtures {
         id: "s\(step)#0", kind: .toolCall, toolUseID: "s\(step)", toolName: "Read",
         toolSummary: "Features/Connection/File\(step).swift")
     ]
+  }
+
+  /// The claude pane's conversation, then, when `busy`, a new tool call
+  /// every two seconds. Any other pane has no conversation.
+  static func transcriptStream(
+    for paneID: String, busy: Bool
+  ) -> AsyncThrowingStream<IPC.AgentTranscriptFrame, Error> {
+    AsyncThrowingStream { continuation in
+      guard paneID == DemoFixtures.paneID("claude") else {
+        continuation.yield(
+          IPC.AgentTranscriptFrame(
+            seq: 1, payload: .reset(IPC.AgentTranscriptSnapshot(state: .unavailable, reason: "noAgent"))))
+        return
+      }
+      continuation.yield(IPC.AgentTranscriptFrame(seq: 1, payload: .reset(DemoFixtures.transcript)))
+      guard busy else { return }
+      let task = Task {
+        var seq = 2
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .seconds(2))
+          continuation.yield(IPC.AgentTranscriptFrame(seq: seq, payload: .append(DemoFixtures.transcriptStep(seq))))
+          seq += 1
+        }
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
   }
 
   /// A quiet pane: a heartbeat every 30 s, until cancelled.

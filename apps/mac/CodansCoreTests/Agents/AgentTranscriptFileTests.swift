@@ -7,7 +7,7 @@ struct AgentTranscriptFileTests {
   /// One item per line whose text is the line itself; `skip` lines yield
   /// nothing, like the record's non-conversation lines.
   private static let decode: AgentTranscriptFile.LineDecoder = { data in
-    let text = String(decoding: data, as: UTF8.self)
+    guard let text = String(bytes: data, encoding: .utf8) else { return [] }
     guard !text.hasPrefix("skip") else { return [] }
     return [AgentTranscriptItem(id: text, kind: .user, text: text)]
   }

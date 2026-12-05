@@ -37,7 +37,7 @@ public nonisolated enum ClaudeSessionLocator {
     }
   }
 
-  public static var defaultHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+  public static var defaultHome: URL { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) }
 
   /// Claude Code's directory name for a working directory (verified
   /// against the on-disk store: `/a/.b` becomes `-a--b`).
@@ -77,10 +77,12 @@ public nonisolated enum ClaudeSessionLocator {
         .appendingPathComponent(fileName)
       if FileManager.default.fileExists(atPath: direct.path) { return direct }
     }
-    guard let directories = try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)
-    else { return nil }
+    // By name, so the result is under `projects` as given: the URL form
+    // resolves symlinks (`/var` to `/private/var`) and the direct match
+    // above does not.
+    guard let directories = try? FileManager.default.contentsOfDirectory(atPath: projects.path) else { return nil }
     for directory in directories {
-      let candidate = directory.appendingPathComponent(fileName)
+      let candidate = projects.appendingPathComponent(directory, isDirectory: true).appendingPathComponent(fileName)
       if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
     }
     return nil

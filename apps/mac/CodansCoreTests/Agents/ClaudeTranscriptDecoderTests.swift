@@ -44,7 +44,8 @@ struct ClaudeTranscriptDecoderTests {
 
   @Test
   func promptStartingWithMarkupIsKept() {
-    let decoded = items(#"{"type":"user","uuid":"u1","message":{"role":"user","content":"<div>why is this broken</div>"}}"#)
+    let decoded = items(
+      #"{"type":"user","uuid":"u1","message":{"role":"user","content":"<div>why is this broken</div>"}}"#)
     #expect(decoded.map(\.text) == ["<div>why is this broken</div>"])
   }
 
