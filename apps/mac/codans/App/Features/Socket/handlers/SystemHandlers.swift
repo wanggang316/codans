@@ -21,8 +21,9 @@ public final class SystemHandlers {
       // Minor 1 added `events.subscribe`; minor 2 added `pane.attachStream`;
       // minor 3 added the relay coordinates in `system.hello`; minor 4
       // added terminal seats (`pane.setStreamSize`, `pane.claimSize`,
-      // `pane.input`).
-      protocolMinor: Int = 4,
+      // `pane.input`); minor 5 added a pane's conversation
+      // (`agent.attachTranscript`, `agent.readTranscript`).
+      protocolMinor: Int = 5,
       deprecatedMethods: [String] = []
     ) {
       self.server = server

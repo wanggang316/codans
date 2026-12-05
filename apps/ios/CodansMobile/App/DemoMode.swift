@@ -1,3 +1,4 @@
+import CodansCore
 import CodansIPC
 import CodansRemote
 import ComposableArchitecture
@@ -34,6 +35,9 @@ import Network
 ///   before the observer protocol, marked approximate.
 /// - `CODANS_DEMO_OLD_MAC=1`: the Mac speaks protocol minor 1, so panes use
 ///   the text fallback and ask for a Mac update.
+/// - `CODANS_DEMO_CHAT=1`: the Mac speaks protocol minor 5 and the claude
+///   pane has a conversation, so it opens as a chat. `busy` keeps the agent
+///   working: a new tool call every two seconds.
 ///
 /// Outside demo mode, `CODANS_FORCE_KEY_BAR=1` keeps the key bar up while a
 /// hardware keyboard is attached (see `forcesKeyBar`).
@@ -159,7 +163,8 @@ enum DemoMode {
       let busy = environment["CODANS_DEMO_BUSY"] == "1"
       let fidelity: IPC.TerminalStreamFidelity =
         environment["CODANS_DEMO_APPROXIMATE"] == "1" ? .approximate : .exact
-      let protocolMinor = environment["CODANS_DEMO_OLD_MAC"] == "1" ? 1 : 2
+      let chat = environment["CODANS_DEMO_CHAT"]
+      let protocolMinor = environment["CODANS_DEMO_OLD_MAC"] == "1" ? 1 : (chat == nil ? 2 : 5)
       let failure = failure
       let connects = LockIsolated(0)
       return RemoteClient(
@@ -239,6 +244,29 @@ enum DemoMode {
             continuation.onTermination = { _ in task.cancel() }
           }
         },
+        attachTranscript: { paneID in
+          AsyncThrowingStream { continuation in
+            guard paneID == DemoFixtures.paneID("claude") else {
+              continuation.yield(
+                IPC.AgentTranscriptFrame(
+                  seq: 1, payload: .reset(IPC.AgentTranscriptSnapshot(state: .unavailable, reason: "noAgent"))))
+              return
+            }
+            continuation.yield(IPC.AgentTranscriptFrame(seq: 1, payload: .reset(DemoFixtures.transcript)))
+            guard chat == "busy" else { return }
+            let task = Task {
+              var seq = 2
+              while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                continuation.yield(
+                  IPC.AgentTranscriptFrame(seq: seq, payload: .append(DemoFixtures.transcriptStep(seq))))
+                seq += 1
+              }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+          }
+        },
+        readTranscript: { _, _, _ in IPC.AgentTranscriptSnapshot(state: .ready) },
         setSeatSize: { _, _ in },
         claimSize: { _, _ in },
         typeBytes: { _, _ in },
@@ -431,6 +459,43 @@ nonisolated enum DemoFixtures {
       sessionID: nil, title: nil, projectID: projectID, projectName: "codans", worktreeID: worktree,
       worktreeName: worktree == worktreeID ? "feat/ios" : "main", tabID: agentTabID, tabTitle: nil,
       isFocused: false)
+  }
+
+  /// The claude pane's conversation: a prompt, an answer with Markdown,
+  /// an edit with its diff, a failed command and its retry.
+  static let transcript = IPC.AgentTranscriptSnapshot(
+    state: .ready, agent: "claude-code", sessionID: "D0000000-0000-0000-0000-0000000000C1",
+    items: [
+      AgentTranscriptItem(id: "d1#0", kind: .user, text: "The reconnect banner flickers when the Mac wakes up. Can you look?"),
+      AgentTranscriptItem(
+        id: "d2#0", kind: .assistant,
+        text: "I'll start with where the banner is shown.\n\nTwo things decide it:\n\n- `phase`, set by the reducer\n- the **grace period** before the banner appears"),
+      AgentTranscriptItem(
+        id: "d3#0", kind: .toolCall, toolUseID: "t1", toolName: "Grep", toolSummary: "ReconnectBanner"),
+      AgentTranscriptItem(
+        id: "d4#0", kind: .toolResult,
+        text: "Features/Connection/ConnectionFeature.swift\nFeatures/Connection/ReconnectBanner.swift", toolUseID: "t1"),
+      AgentTranscriptItem(
+        id: "d5#0", kind: .toolCall, toolUseID: "t2", toolName: "Edit",
+        toolSummary: "Features/Connection/ConnectionFeature.swift"),
+      AgentTranscriptItem(
+        id: "d6#0", kind: .toolResult, text: "The file has been updated.", toolUseID: "t2",
+        diff: "@@ -212,3 +212,4 @@\n       state.phase = .reconnecting\n-      return .none\n+      return .run { send in\n+        try await clock.sleep(for: .milliseconds(600))\n       }"),
+      AgentTranscriptItem(
+        id: "d7#0", kind: .toolCall, toolUseID: "t3", toolName: "Bash", toolSummary: "make ios-test"),
+      AgentTranscriptItem(
+        id: "d8#0", kind: .toolResult, text: "error: no such module 'CodansRemote'", toolUseID: "t3", isError: true),
+      AgentTranscriptItem(
+        id: "d9#0", kind: .assistant,
+        text: "The test target needs regenerating first.\n\n```bash\nmake ios-generate && make ios-test\n```\n\nAfter that the 42 tests pass, and the banner waits 600 ms before it shows."),
+    ])
+
+  static func transcriptStep(_ step: Int) -> [AgentTranscriptItem] {
+    [
+      AgentTranscriptItem(
+        id: "s\(step)#0", kind: .toolCall, toolUseID: "s\(step)", toolName: "Read",
+        toolSummary: "Features/Connection/File\(step).swift")
+    ]
   }
 
   /// A quiet pane: a heartbeat every 30 s, until cancelled.

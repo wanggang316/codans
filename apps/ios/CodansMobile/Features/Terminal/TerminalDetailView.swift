@@ -1,3 +1,4 @@
+import CodansCore
 import CodansIPC
 import ComposableArchitecture
 import SwiftUI
@@ -20,6 +21,10 @@ struct TerminalDetailView: View {
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var cache = TerminalStoreCache()
+  @State private var transcripts = TranscriptStoreCache()
+  /// Whether an agent pane opens as its conversation or as its terminal;
+  /// the toolbar switches it for every pane.
+  @AppStorage("agentPaneShowsChat") private var prefersChat = true
   @State private var keyboard = TerminalKeyboardState()
   @State private var isNavigatorOpen = false
   /// What the navigator sheet was asked to do, run once it has closed.
@@ -63,6 +68,7 @@ struct TerminalDetailView: View {
     .onChange(of: store.browser.hierarchy) { _, _ in resolvePending() }
     .onChange(of: isConnected) { _, connected in
       for pane in cache.all { pane.send(.connectionChanged(connected)) }
+      for transcript in transcripts.all { transcript.send(.connectionChanged(connected)) }
     }
     .onChange(of: permission) { _, permission in
       for pane in cache.all { pane.send(.permissionChanged(permission)) }
@@ -75,6 +81,8 @@ struct TerminalDetailView: View {
   @ViewBuilder
   private func content(_ location: PaneLocation) -> some View {
     let focused = paneStore(location.pane.id, location: location)
+    let transcript = transcriptStore(location)
+    let offersChat = transcript?.offersChat == true
     Group {
       if isSplitLayout, let layout = location.tab.layout, location.tab.panes.count > 1 {
         VStack(spacing: 0) {
@@ -111,9 +119,14 @@ struct TerminalDetailView: View {
             onShortcut: { handle($0, location: location, focused: focused) },
             onCloseRequested: { closeConfirmation = .pane },
             connectionStatus: store.connection.health.title,
-            macName: store.connection.health.macName
+            macName: store.connection.health.macName,
+            chat: offersChat && prefersChat ? transcript : nil
           )
           .id(location.pane.id)
+          // Attached whether or not the chat is shown: its first frame
+          // says whether the pane has a conversation at all.
+          .task(id: transcript?.paneID) { transcript?.send(.task) }
+          .themeAnimation(offersChat && prefersChat)
         }
       }
     }
@@ -121,6 +134,17 @@ struct TerminalDetailView: View {
     .toolbar {
       ToolbarItem(placement: .principal) {
         WorktreeTitle(location: location, agents: store.agents) { isNavigatorOpen = true }
+      }
+      if offersChat {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button(
+            prefersChat ? "Show Terminal" : "Show Conversation",
+            systemImage: prefersChat ? "terminal" : "bubble.left.and.text.bubble.right"
+          ) {
+            prefersChat.toggle()
+          }
+          .accessibilityIdentifier("transcript-toggle")
+        }
       }
       ToolbarItem(placement: .primaryAction) {
         TerminalNavigatorButton { isNavigatorOpen = true }
@@ -192,7 +216,10 @@ struct TerminalDetailView: View {
       focused.send(.navigationHandled)
       navigate(navigation, from: location)
     }
-    .onChange(of: streamedPaneIDs(location)) { _, ids in cache.retain(only: ids) }
+    .onChange(of: streamedPaneIDs(location)) { _, ids in
+      cache.retain(only: ids)
+      transcripts.retain(only: ids)
+    }
     .onAppear { cache.retain(only: streamedPaneIDs(location)) }
   }
 
@@ -294,6 +321,19 @@ struct TerminalDetailView: View {
       Task { @MainActor in paneStore.send(.locationChanged(locator)) }
     }
     return paneStore
+  }
+
+  /// The conversation of the pane on screen, for a pane whose agent keeps
+  /// a record the Mac can read (protocol minor 5). One pane at a time: a
+  /// split layout shows terminals.
+  private func transcriptStore(_ location: PaneLocation) -> StoreOf<TranscriptFeature>? {
+    let paneID = location.pane.id
+    guard location.pane.agent == AgentKind.claudeCode.rawValue,
+      !(isSplitLayout && location.tab.layout != nil && location.tab.panes.count > 1),
+      // While reconnecting there is no session to ask: keep what is shown.
+      store.connection.session?.supportsTranscripts ?? transcripts.has(paneID)
+    else { return nil }
+    return transcripts.store(for: paneID, isConnected: isConnected)
   }
 
   private func agentStatus(ofPane paneID: String) -> TerminalAgentStatus? {

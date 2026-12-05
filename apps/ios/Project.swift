@@ -97,6 +97,7 @@ let project = Project(
         "CodansMobile/Features/PaneDetail",
         "CodansMobile/Features/Settings",
         "CodansMobile/Features/Terminal",
+        "CodansMobile/Features/Transcript",
       ],
       dependencies: [
         .project(target: "CodansCore", path: "../mac"),

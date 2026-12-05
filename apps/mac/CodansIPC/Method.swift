@@ -43,6 +43,12 @@ extension IPC {
     // request's deadline passes.
     case agentListStates = "agent.listStates"
     case agentWait = "agent.wait"
+    // A pane's conversation, read from its agent's own session record, so
+    // another device can show it as a chat. `attachTranscript` is a
+    // streaming call (wire types in `AgentTranscriptWireTypes.swift`);
+    // `readTranscript` is one page of it (protocol minor 5).
+    case agentAttachTranscript = "agent.attachTranscript"
+    case agentReadTranscript = "agent.readTranscript"
 
     // handoff — agent-to-agent transition over `.codans/handoff/`. The
     // source pane is resolved by the CLI (`current` → caller pane);

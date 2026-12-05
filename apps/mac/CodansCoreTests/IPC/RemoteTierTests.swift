@@ -90,6 +90,8 @@ struct RemoteTierTests {
     .agentListStates: .readOnly,
     .agentListProfiles: .readOnly,
     .agentListSkills: .readOnly,
+    .agentAttachTranscript: .readOnly,
+    .agentReadTranscript: .readOnly,
     .agentLaunch: .interactive,
     .agentWait: .localOnly,
 

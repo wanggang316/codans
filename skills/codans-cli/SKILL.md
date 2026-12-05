@@ -472,6 +472,8 @@ codans agent status --json | jq '.data.agents[] | select(.isLive != false) | .pa
 codans agent wait p7 --until idle --wait-timeout 300      # block until the agent is waiting for input
 codans agent wait p7 --until changed                 # …or until anything about it changes
 codans agent wait p7 --until exit --wait-timeout 600      # …or until no agent is bound to the pane
+codans agent transcript p7 --limit 40                # the agent's conversation as rows (Claude Code only): prompts, answers, tool calls
+codans agent transcript p7 --json | jq -r '.data.items[] | select(.kind=="assistant") | .text' | tail -1   # its last answer
 ```
 
 States: `working` (producing output), `blocked` (asking the user
