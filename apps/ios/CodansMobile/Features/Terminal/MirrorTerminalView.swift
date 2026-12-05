@@ -30,14 +30,31 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// direction when the program tracks the mouse.
   var onProgramScroll: ((_ rows: Int, _ wheel: String?) -> Void)?
   private let programPan = UIPanGestureRecognizer()
-  private var programTravel = TerminalProgramScroll.Travel()
+  private var follower = TerminalProgramScroll.Follower()
+  /// Rows the program scrolled inside a synchronized update that is still
+  /// open: SwiftTerm has not drawn them, so the shift must not move yet.
+  private var undrawnScrolledLines = 0
+  private var programSettle: DispatchWorkItem?
+  /// The rows the program scrolls, as it last set them (1-based). The rows
+  /// outside (Claude Code's input box and status line) stay put.
+  private var programRegion: ClosedRange<Int>?
+  /// Pictures of the rows outside `programRegion`, over this view while it
+  /// is shifted.
+  private var fixedRowCovers: [UIView] = []
+  /// Blank strips over this view's own rows outside `programRegion`, which
+  /// move with it into the region and would show there twice.
+  private var fixedRowBlinds: [UIView] = []
+  /// The mask the shifted view shows through, and where it sits at rest.
+  private var scrollWindow: CALayer?
+  private var scrollWindowRest: CGRect = .zero
   private var programMomentum: CADisplayLink?
   private var programVelocity: CGFloat = 0
+  private let hitchMonitor = TerminalScrollHitchMonitor()
   /// Whether a swipe or its flick is scrolling a full-screen program. The
   /// program redraws for every row, and the viewport must not follow the
   /// cursor through those redraws.
   var isScrollingProgram: Bool {
-    programPan.state == .began || programPan.state == .changed || programMomentum != nil
+    programPan.state == .began || programPan.state == .changed || programMomentum != nil || programSettle != nil
   }
   /// The scroll view that zooms this view, whose pan waits for
   /// `programPan` to fail.
@@ -221,7 +238,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     switch programPan.state {
     case .began:
       stopProgramMomentum()
-      programTravel.reset()
+      cancelProgramSettle()
       programPan.setTranslation(.zero, in: self)
     case .changed:
       // In this view's own points: the zoom scales the rows with them.
@@ -229,6 +246,9 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
       programPan.setTranslation(.zero, in: self)
     case .ended:
       startProgramMomentum(velocity: programPan.velocity(in: self).y)
+      if programMomentum == nil { programScrollEnded() }
+    case .cancelled, .failed:
+      programScrollEnded()
     default:
       break
     }
@@ -237,12 +257,25 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   private func scrollProgram(byTravel points: CGFloat) {
     guard showsFullScreenProgram else {
       stopProgramMomentum()
+      forgetProgram()
       return
     }
-    let rows = programTravel.rows(forTravel: points, rowHeight: cellSize.height)
-    guard rows != 0 else { return }
+    cancelProgramSettle()
+    // On every step, not only when rows are asked for: the shift is taken
+    // back in the frame a scroll is fed, so that scroll must be drawn in
+    // that frame too, also while a program that ran ahead is waited for.
     noteUserInput()
+    let rows = follower.travel(points, rowHeight: cellSize.height, now: CACurrentMediaTime())
+    shiftForProgramScroll(animated: follower.didJump)
+    askProgramToScroll(rows)
+  }
+
+  private func askProgramToScroll(_ rows: Int) {
+    guard rows != 0 else { return }
     onProgramScroll?(rows, wheelReport(up: rows > 0))
+    // After the report left: the monitor stops itself while no swipe is
+    // being measured.
+    hitchMonitor.start()
   }
 
   /// Tells SwiftTerm the user just acted, so it draws what the program
@@ -255,6 +288,13 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// does not have.
   private func noteUserInput() {
     send(data: [])
+  }
+
+  /// Program output is about to be fed. While a swipe scrolls the program
+  /// it is drawn in the frame the shift is taken back: a frame later, the
+  /// rows would jump back and forth.
+  func programOutputWillFeed() {
+    if isScrollingProgram { noteUserInput() }
   }
 
   /// One wheel report at the middle of the screen, in the encoding the
@@ -286,13 +326,218 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
     scrollProgram(byTravel: programVelocity * elapsed)
     // UIScrollView's normal deceleration rate, per millisecond.
     programVelocity *= pow(0.998, elapsed * 1000)
-    if abs(programVelocity) < 40 { stopProgramMomentum() }
+    // Shifted by the point, the tail glides to a stop. In whole rows it
+    // would be a row every third of a second by then, so it ends sooner.
+    if abs(programVelocity) < (follower.isAnswered ? 40 : 150) { stopProgramMomentum() }
   }
 
   private func stopProgramMomentum() {
-    programMomentum?.invalidate()
+    guard let link = programMomentum else { return }
+    link.invalidate()
     programMomentum = nil
     programVelocity = 0
+    programScrollEnded()
+  }
+
+  // MARK: - Following the finger by the point
+
+  /// Shifts the screen by the travel the program has not shown yet (see
+  /// `TerminalProgramScroll.Follower`). A transform, like the zoom: it
+  /// never changes `bounds`, which are the grid.
+  private func shiftForProgramScroll(animated: Bool) {
+    let offset = follower.offset(rowHeight: cellSize.height)
+    let target = CGAffineTransform(translationX: 0, y: offset)
+    guard transform != target else { return }
+    if !target.isIdentity { coverFixedRows() }
+    guard animated else {
+      transform = target
+      moveScrollWindow(toOffset: offset, eased: false)
+      if target.isIdentity, !isScrollingProgram { uncoverFixedRows() }
+      return
+    }
+    UIView.animate(
+      withDuration: Self.shiftEase, delay: 0,
+      options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+    ) {
+      self.transform = target
+    } completion: { _ in
+      if self.transform.isIdentity, !self.isScrollingProgram { self.uncoverFixedRows() }
+    }
+    moveScrollWindow(toOffset: offset, eased: true)
+  }
+
+  private static let shiftEase: TimeInterval = 0.2
+
+  /// Keeps the window the shifted screen shows through over the program's
+  /// scroll region at rest: the mask is in this view's coordinates, which
+  /// the shift moves, so it goes the other way by as much. It is only ever
+  /// moved: a mask that changes size is laid out again every frame, and the
+  /// screen stopped for a third of a second when the finger lifted.
+  ///
+  /// While the shift eases away the window rests on the region, and the
+  /// strip at its edge fills as the rows come back.
+  private func moveScrollWindow(toOffset offset: CGFloat, eased: Bool) {
+    guard let window = scrollWindow else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    window.position = CGPoint(x: scrollWindowRest.midX, y: scrollWindowRest.midY - (eased ? 0 : offset))
+    CATransaction.commit()
+  }
+
+  /// Keeps the rows the program does not scroll where they are while the
+  /// screen is shifted: the whole view moves, so a picture of those rows,
+  /// taken before it does, lies over them in the view above. They show
+  /// what they showed when the swipe began until it ends.
+  private func coverFixedRows() {
+    guard scrollWindow == nil, let superview else { return }
+    // A program that set no region scrolls its whole screen.
+    let region = programRegion ?? 1...max(getTerminal().rows, 1)
+    let cell = cellSize.height
+    let top = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: CGFloat(region.lowerBound - 1) * cell)
+    let bottomEdge = bounds.minY + CGFloat(region.upperBound) * cell
+    let bottom = CGRect(x: bounds.minX, y: bottomEdge, width: bounds.width, height: bounds.maxY - bottomEdge)
+    for rect in [top, bottom] where rect.height > 0.5 {
+      guard let cover = resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero) else {
+        continue
+      }
+      // Where the rows rest, whatever the shift is now: a region first
+      // learned in the middle of a swipe is covered then.
+      cover.frame = CGRect(
+        x: center.x - bounds.width / 2 + rect.minX - bounds.minX,
+        y: center.y - bounds.height / 2 + rect.minY - bounds.minY,
+        width: rect.width, height: rect.height)
+      cover.isUserInteractionEnabled = false
+      superview.insertSubview(cover, aboveSubview: self)
+      fixedRowCovers.append(cover)
+      // This view's own copy of those rows moves into the region with the
+      // shift. A blank strip over it leaves the region's edge empty there,
+      // as past the end of a scroll view.
+      let blind = UIView(frame: rect)
+      blind.backgroundColor = nativeBackgroundColor
+      blind.isUserInteractionEnabled = false
+      addSubview(blind)
+      fixedRowBlinds.append(blind)
+    }
+    // The shifted view shows only where its scroll region is at rest:
+    // rows shifted past the region's edge would show beyond the covers.
+    let window = CALayer()
+    window.backgroundColor = UIColor.black.cgColor
+    scrollWindowRest = CGRect(x: bounds.minX, y: top.maxY, width: bounds.width, height: bottom.minY - top.maxY)
+    window.frame = scrollWindowRest
+    layer.mask = window
+    scrollWindow = window
+  }
+
+  private func uncoverFixedRows() {
+    fixedRowCovers.forEach { $0.removeFromSuperview() }
+    fixedRowCovers.removeAll()
+    fixedRowBlinds.forEach { $0.removeFromSuperview() }
+    fixedRowBlinds.removeAll()
+    if scrollWindow != nil {
+      layer.mask = nil
+      scrollWindow = nil
+    }
+  }
+
+  /// Program output was fed: move the shift back by the rows the program
+  /// scrolled, in the frame that draws them.
+  func programOutputFed(_ data: Data) {
+    let output = TerminalProgramScroll.Follower.read(data)
+    if output.switchesScreen {
+      forgetProgram()
+      return
+    }
+    if let region = output.region, region.upperBound <= getTerminal().rows, region != programRegion {
+      programRegion = region
+      // Learned in the middle of a swipe (the first one after the screen
+      // started over): cover the rows it leaves out from now on.
+      if scrollWindow != nil {
+        // A cover taken now is a picture of the blank strip over the rows
+        // it should show, so one already lying where it belongs is kept.
+        let old = fixedRowCovers
+        fixedRowCovers.removeAll()
+        uncoverFixedRows()
+        coverFixedRows()
+        for cover in old {
+          if let index = fixedRowCovers.firstIndex(where: { $0.frame.equalTo(cover.frame) }) {
+            fixedRowCovers[index].removeFromSuperview()
+            fixedRowCovers[index] = cover
+          } else {
+            cover.removeFromSuperview()
+          }
+        }
+        moveScrollWindow(toOffset: transform.ty, eased: false)
+      }
+    }
+    guard isScrollingProgram else { return }
+    undrawnScrolledLines += output.lines
+    guard undrawnScrolledLines != 0, !getTerminal().synchronizedOutputActive else { return }
+    follower.scrolled(lines: undrawnScrolledLines, rowHeight: cellSize.height, now: CACurrentMediaTime())
+    undrawnScrolledLines = 0
+    shiftForProgramScroll(animated: false)
+    // The row asked for on lifting has arrived: ease the rest away now.
+    if programSettle != nil, !follower.isWaitingForAnswer { settleProgramScroll() }
+  }
+
+  /// The finger lifted and the flick, if any, ran out: ask for the row
+  /// the finger was heading for, and ease what is left of the
+  /// shift away once that row has come, or at once when none was asked for.
+  private func programScrollEnded() {
+    guard showsFullScreenProgram else {
+      forgetProgram()
+      return
+    }
+    askProgramToScroll(follower.release(rowHeight: cellSize.height, now: CACurrentMediaTime()))
+    cancelProgramSettle()
+    settleProgramScroll(after: follower.isWaitingForAnswer ? Self.settleWait : 0, insisting: true)
+  }
+
+  private static let settleWait: TimeInterval = 0.25
+
+  /// Settles once `delay` has passed with no answer. `insisting`, travel
+  /// the program still has not shown is asked for once more first: easing
+  /// it away would move the screen back the way it came.
+  private func settleProgramScroll(after delay: TimeInterval, insisting: Bool) {
+    cancelProgramSettle()
+    let settle = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      if insisting {
+        let rows = follower.insist(rowHeight: cellSize.height, now: CACurrentMediaTime())
+        if rows != 0 {
+          noteUserInput()
+          askProgramToScroll(rows)
+          settleProgramScroll(after: Self.settleWait, insisting: false)
+          return
+        }
+      }
+      settleProgramScroll()
+    }
+    programSettle = settle
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: settle)
+  }
+
+  private func settleProgramScroll() {
+    cancelProgramSettle()
+    undrawnScrolledLines = 0
+    follower.rest()
+    if transform.isIdentity { uncoverFixedRows() } else { shiftForProgramScroll(animated: true) }
+  }
+
+  private func cancelProgramSettle() {
+    programSettle?.cancel()
+    programSettle = nil
+  }
+
+  /// Another program is about to draw (the alternate screen was entered
+  /// or left, or the stream started over): nothing known about the last
+  /// one holds.
+  private func forgetProgram() {
+    cancelProgramSettle()
+    undrawnScrolledLines = 0
+    programRegion = nil
+    follower.forget()
+    transform = .identity
+    uncoverFixedRows()
   }
 
   /// A touch stops a flick, as it stops a scroll view.
@@ -491,6 +736,7 @@ final class MirrorTerminalView: TerminalView, UIGestureRecognizerDelegate, UIEdi
   /// scrollback, so the snapshot bytes that follow start from nothing.
   func resetScreen(cols: Int, rows: Int) {
     feed(byteArray: Self.fullReset[...])
+    forgetProgram()
     setGrid(cols: cols, rows: rows)
   }
 

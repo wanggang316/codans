@@ -68,6 +68,7 @@ struct TerminalPaneView: View {
           topNotices.themeAnimation(isApproximateHintShown).themeAnimation(showsMacLayoutHint)
         }
         .overlay(alignment: .bottom) { bottomOverlays }
+        .overlay(alignment: .topLeading) { TerminalScrollProbeOverlay() }
       if showsInputChrome, let keyboard {
         if store.isInteractive {
           TerminalInputChrome(

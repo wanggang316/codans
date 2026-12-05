@@ -43,6 +43,220 @@ struct TerminalProgramScrollTests {
     #expect(TerminalProgramScroll.events(rows: -1, wheel: down) == [.text(down)])
   }
 
+  // MARK: - Following the finger
+
+  /// A follower whose program has answered one report, at rest.
+  private func answeredFollower() -> TerminalProgramScroll.Follower {
+    var follower = TerminalProgramScroll.Follower()
+    #expect(follower.travel(14, rowHeight: 14, now: 0) == 1)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 0.02)
+    #expect(follower.isAnswered)
+    follower.rest()
+    return follower
+  }
+
+  @Test
+  func aProgramThatDoesNotSayHowFarItScrolledIsCountedInRows() {
+    var follower = TerminalProgramScroll.Follower()
+    #expect(follower.travel(10, rowHeight: 14, now: 0) == 0)
+    #expect(follower.travel(10, rowHeight: 14, now: 0.01) == 1)
+    #expect(follower.travel(36, rowHeight: 14, now: 0.02) == 3)
+    #expect(follower.travel(-28, rowHeight: 14, now: 0.03) == -2)
+    // Its screen is never shifted, and lifting asks for nothing more.
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(follower.release(rowHeight: 14, now: 0.04) == 0)
+    #expect(!follower.isAnswered)
+  }
+
+  @Test
+  func aScrollTheOtherWayOrLateIsNotAnAnswer() {
+    var follower = TerminalProgramScroll.Follower()
+    #expect(follower.travel(14, rowHeight: 14, now: 0) == 1)
+    follower.scrolled(lines: -1, rowHeight: 14, now: 0.02)
+    #expect(!follower.isAnswered)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 2)
+    #expect(!follower.isAnswered)
+  }
+
+  @Test
+  func theScreenFollowsTheFingerByThePoint() {
+    var follower = answeredFollower()
+    // Less than a row: nothing is asked, and the screen has moved 5 pt.
+    #expect(follower.travel(5, rowHeight: 14, now: 1) == 0)
+    #expect(follower.offset(rowHeight: 14) == 5)
+    // Past a row: one is asked for, and the screen is 16 pt along.
+    #expect(follower.travel(11, rowHeight: 14, now: 1.01) == 1)
+    #expect(follower.offset(rowHeight: 14) == 16)
+    // The program scrolls the row: the rows moved 14 pt, the shift gives
+    // them back, and the screen is still 16 pt from where it started.
+    follower.scrolled(lines: 1, rowHeight: 14, now: 1.03)
+    #expect(follower.offset(rowHeight: 14) == 2)
+    // A row is not asked for twice while its answer is on the way.
+    #expect(follower.travel(11, rowHeight: 14, now: 1.04) == 0)
+    #expect(follower.travel(2, rowHeight: 14, now: 1.05) == 1)
+    #expect(follower.travel(1, rowHeight: 14, now: 1.06) == 0)
+  }
+
+  @Test
+  func aProgramThatRanAheadIsWaitedFor() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    // One report, four rows: Claude Code accelerates.
+    follower.scrolled(lines: 4, rowHeight: 14, now: 1.02)
+    // The rows are 42 pt ahead of the finger. The screen is not shifted
+    // back against the finger.
+    #expect(follower.offset(rowHeight: 14) == 0)
+    // Nothing is asked for, either way, until the finger has caught up
+    // and is as far ahead as the shift can show: the next report is
+    // expected to scroll four rows again.
+    #expect(follower.travel(28, rowHeight: 14, now: 1.03) == 0)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.04) == 0)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.05) == 0)
+    #expect(follower.offset(rowHeight: 14) == 14)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.06) == 1)
+  }
+
+  @Test
+  func theShiftStopsAtItsLimit() {
+    var follower = answeredFollower()
+    // The end of the transcript: reports scroll nothing.
+    for step in 0..<20 { _ = follower.travel(14, rowHeight: 14, now: 1 + Double(step) * 0.01) }
+    #expect(follower.offset(rowHeight: 14) == TerminalProgramScroll.Follower.maxOffsetRows * 14)
+    // Unanswered reports are taken as done after the wait.
+    let expired = follower.expire(now: 3, rowHeight: 14)
+    #expect(expired)
+    #expect(abs(follower.offset(rowHeight: 14)) <= TerminalProgramScroll.Follower.maxOffsetRows * 14)
+    // Turning back is not held up by what the end swallowed.
+    #expect(follower.travel(-42, rowHeight: 14, now: 3.01) < 0)
+  }
+
+  @Test
+  func theEndOfTheTranscriptStopsShiftingTheScreen() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    #expect(follower.travel(14, rowHeight: 14, now: 1.1) == 1)
+    #expect(follower.offset(rowHeight: 14) == 28)
+    // No answer in time: the screen goes back, eased.
+    #expect(follower.travel(7, rowHeight: 14, now: 1.6) == 0)
+    #expect(follower.didJump)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    // Further that way rows are still asked for, and nothing shifts.
+    #expect(follower.travel(7, rowHeight: 14, now: 1.7) == 1)
+    #expect(!follower.didJump)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(follower.release(rowHeight: 14, now: 1.8) == 0)
+    // The program scrolls that way again (new output came): the next
+    // swipe shifts as before.
+    follower.rest()
+    #expect(follower.travel(20, rowHeight: 14, now: 3) == 1)
+    #expect(follower.offset(rowHeight: 14) == 20)
+  }
+
+  @Test
+  func turningBackFromTheEndShiftsAtOnce() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    #expect(follower.travel(7, rowHeight: 14, now: 1.6) == 0)
+    #expect(follower.travel(-5, rowHeight: 14, now: 1.7) == 0)
+    #expect(follower.offset(rowHeight: 14) == -5)
+  }
+
+  @Test
+  func aProgramThatScrollsSeveralRowsAReportIsAskedLessOften() {
+    var follower = answeredFollower()
+    var asked = 0
+    var scrolled = 0
+    // The finger moves two rows every 16 ms; the program scrolls four rows
+    // for every report, 20 ms after it is asked.
+    var due: [(time: Double, rows: Int)] = []
+    for step in 0..<60 {
+      let now = 1 + Double(step) * 0.016
+      while let first = due.first, first.time <= now {
+        follower.scrolled(lines: first.rows * 4, rowHeight: 14, now: first.time)
+        scrolled += first.rows * 4
+        due.removeFirst()
+      }
+      let rows = follower.travel(28, rowHeight: 14, now: now)
+      if rows != 0 { due.append((now + 0.02, rows)) }
+      asked += rows
+    }
+    // 120 rows of travel: about a quarter as many reports, and the
+    // program ends within a few rows of the finger.
+    #expect(asked < 45)
+    #expect(abs(scrolled - 120) <= 12)
+  }
+
+  @Test
+  func liftingAsksForTheRowTheFingerWasHeadingFor() {
+    var follower = answeredFollower()
+    #expect(follower.travel(10, rowHeight: 14, now: 1) == 0)
+    #expect(follower.release(rowHeight: 14, now: 1.01) == 1)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 1.03)
+    #expect(follower.offset(rowHeight: 14) == -4)
+    follower.rest()
+    #expect(follower.offset(rowHeight: 14) == 0)
+
+    #expect(follower.travel(5, rowHeight: 14, now: 2) == 0)
+    #expect(follower.release(rowHeight: 14, now: 2.01) == 1)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 2.03)
+    follower.rest()
+
+    // Too little to ask a row for.
+    #expect(follower.travel(-1, rowHeight: 14, now: 3) == 0)
+    #expect(follower.release(rowHeight: 14, now: 3.01) == 0)
+  }
+
+  @Test
+  func liftingOverAProgramThatRanAheadMovesNothingBack() {
+    var follower = answeredFollower()
+    #expect(follower.travel(14, rowHeight: 14, now: 1) == 1)
+    follower.scrolled(lines: 3, rowHeight: 14, now: 1.02)
+    // Two rows ahead of the finger: not shown while it is down, and
+    // neither shown nor taken back once it lifts.
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(follower.release(rowHeight: 14, now: 1.03) == 0)
+    #expect(follower.offset(rowHeight: 14) == 0)
+    #expect(!follower.isWaitingForAnswer)
+  }
+
+  @Test
+  func travelStillOwedAfterLiftingIsAskedForOnceMore() {
+    var follower = answeredFollower()
+    #expect(follower.travel(40, rowHeight: 14, now: 1) == 2)
+    follower.scrolled(lines: 1, rowHeight: 14, now: 1.02)
+    #expect(follower.release(rowHeight: 14, now: 1.03) == 1)
+    // Neither report left is answered: 26 pt are still owed.
+    #expect(follower.insist(rowHeight: 14, now: 1.3) == 2)
+    follower.scrolled(lines: 2, rowHeight: 14, now: 1.32)
+    #expect(follower.offset(rowHeight: 14) == -2)
+    #expect(follower.insist(rowHeight: 14, now: 1.6) == 0)
+  }
+
+  @Test
+  func scrolledLinesAreReadFromTheProgramsOutput() {
+    func lines(_ text: String) -> Int { TerminalProgramScroll.Follower.scrolledLines(in: Array(text.utf8)) }
+    // Claude Code's redraw: a synchronized update that scrolls a region.
+    #expect(lines("\u{1B}[?2026h\u{1B}[2;28r\u{1B}[1T\u{1B}[2;1Hline\u{1B}[r\u{1B}[?2026l") == 1)
+    #expect(lines("\u{1B}[3S") == -3)
+    #expect(lines("\u{1B}[T\u{1B}[2T") == 3)
+    // Not scrolls: text, other sequences, and a mouse tracking `T` with
+    // several parameters.
+    #expect(lines("3T 2S\u{1B}[2;28r\u{1B}[1;2;3;4;5T\u{1B}[?2026l") == 0)
+  }
+
+  @Test
+  func theRegionAndAScreenSwitchAreReadFromTheProgramsOutput() {
+    func read(_ text: String) -> TerminalProgramScroll.Follower.Output {
+      TerminalProgramScroll.Follower.read(Array(text.utf8))
+    }
+    #expect(read("\u{1B}[2;28r\u{1B}[1T").region == 2...28)
+    // A reset region (`CSI r`) keeps the last one set.
+    #expect(read("\u{1B}[r").region == nil)
+    #expect(!read("\u{1B}[?2026h\u{1B}[?25l").switchesScreen)
+    #expect(read("\u{1B}[?1049l").switchesScreen)
+    #expect(read("\u{1B}[?1049h\u{1B}[?1000h").switchesScreen)
+  }
+
   @Test
   func waitingRowsAreOneNetCount() {
     let down = "\u{1B}[<65;40;12M"
