@@ -169,7 +169,9 @@ struct RootFeature {
     /// Back/forward history of selections, browser-style. `Back` pops from
     /// `navigationHistoryBack` and pushes onto `navigationHistoryForward`;
     /// `Forward` reverses. A new selection that did not come from a
-    /// back/forward navigation pushes onto Back and clears Forward.
+    /// back/forward navigation pushes onto Back and clears Forward. Each
+    /// stack holds at most `NavigationHistory.cap` entries and persists
+    /// through `NavigationHistoryClient` (ADR 0011).
     var navigationHistoryBack: [HierarchySelection] = []
     var navigationHistoryForward: [HierarchySelection] = []
     /// True for one tick after a Back/Forward dispatch so the next
@@ -573,6 +575,7 @@ struct RootFeature {
 
   @Dependency(WorkflowClient.self) private var workflowClient
   @Dependency(\.uuid) private var uuid
+  @Dependency(NavigationHistoryClient.self) private var navigationHistoryClient
   @Dependency(PullRequestSnapshotCacheClient.self) private var pullRequestSnapshotCache
   @Dependency(GitPlatformClient.self) private var gitPlatform
   @Dependency(GitServiceClient.self) private var gitServiceClient
@@ -999,8 +1002,9 @@ struct RootFeature {
         } else if priorSelection.worktreeID != nil,
           priorSelection.worktreeID != selection.worktreeID
         {
-          state.navigationHistoryBack.append(priorSelection)
+          state.navigationHistoryBack = NavigationHistory.capped(state.navigationHistoryBack + [priorSelection])
           state.navigationHistoryForward.removeAll()
+          navigationHistoryClient.record(NavigationHistory(state))
         }
         // Selection landed on a real Worktree → drop the pending-loading
         // overlay so the detail pane reverts to the regular terminal
@@ -2639,11 +2643,10 @@ struct RootFeature {
     // land between the last refresh and this step.
     let catalog = hierarchyClient.snapshot()
     state.historyLandableWorktreeIDs = WorktreeHistoryLanding.landableWorktreeIDs(in: catalog)
-    guard
-      let target = Self.navigateHistory(&state, jump: jump, landable: state.historyLandableWorktreeIDs),
-      let projectID = target.projectID,
-      let worktreeID = target.worktreeID
+    guard let target = Self.navigateHistory(&state, jump: jump, landable: state.historyLandableWorktreeIDs)
     else { return .none }
+    navigationHistoryClient.record(NavigationHistory(state))
+    guard let projectID = target.projectID, let worktreeID = target.worktreeID else { return .none }
     showAllFilterIfUnlisted(worktreeID, catalog: catalog, state: state)
     return .send(.sidebar(.worktreeRowTapped(worktreeID, inProject: projectID)))
   }
@@ -3563,6 +3566,7 @@ struct RootFeature {
     destination.append(state.selection)
     destination.append(contentsOf: skipped.reversed())
 
+    destination = NavigationHistory.capped(destination)
     if goingBack {
       state.navigationHistoryBack = source
       state.navigationHistoryForward = destination

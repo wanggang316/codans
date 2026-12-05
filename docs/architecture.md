@@ -186,13 +186,14 @@ Four roots per channel. Debug builds use `~/.codans-dev/` and `~/Library/Caches/
 | `sessions.json` (`CodansCore/Session.swift`) | state | v1 | Live zmx daemon registry — per-Pane session id / pid / state, so a relaunch can rediscover, ping, and re-attach. Lock coordination is on a sidecar `sessions.json.lock`, not the file itself. Underpins the [Session lifecycle](#session-lifecycle-quit-snapshot--launch-restore) re-attach path. |
 | `<worktree>/.codans/workflow-runs/<run>/run.json`, `index.json` (`CodansCore/Workflow/WorkflowRunStore.swift`) | worktree | v1 | One directory per Agent Workflow run: the record (status, bindings, inputs, state, steps, deliveries — never tokens), `log.md`, the definition copy, materialized instructions, deliveries, and `run:` step output; `index.json` lists the worktree's runs and keeps the last 20. Definitions themselves are `*.workflow.yaml` files discovered from the app bundle, `~/.codans/workflows/` (shared by both channels), and `<repo>/.codans/workflows/` — see [Workflow](design-docs/workflow.md). |
 | `notifications.json` (`CodansCore/Notifications/InboxFile.swift`) | state | v1 | Inbox entries; `notifications.quarantine-shown` marks the last forward-version backup already announced. |
+| `navigation-history.json` (`CodansCore/NavigationHistory.swift`) | state | v1 | Back and Forward stacks of Worktree selections, at most 50 entries each; entries of Worktrees no longer in the catalog are dropped at launch. Unreadable or newer files are backed up and give empty history (ADR 0011). |
 | `remote-devices.json` (`App/Features/RemoteGateway/PairedDeviceStore.swift`) | state | v1 | Paired iOS devices for the LAN gateway: device ID, name, permission tier, pending/active, `createdAt`, `lastSeenAt`. Keys are **not** here — each device's PSK lives in the Keychain. See [iOS Companion](design-docs/ios-companion.md). |
 | `remote-hosts.json` | state | v1 | Remote Projects' connection info, used to restore a `remoteHost` an older build stripped from the catalog. |
 | `project-icons/`, `agent-homes/` | state | — | Copied custom project icons; per-profile `HOME`s for dedicated-home agent profiles. |
 | `backups/` | state, config | — | Files set aside by `StoreBackup` (see below), plus `legacy-config-<ts>/` from the one-time migration. |
 | `github-snapshots.json` | cache | v2 | Per-fetch-unit Pull Request snapshots (provider-neutral) for the first sidebar paint; deleted if unreadable, and an entry that does not decode is dropped. |
 
-The two small stores without a version field of their own (`remote-hosts`, `github-snapshots`) use a `{ version, entries }` envelope (`CodansCore/Persistence/VersionedFile.swift`).
+The small stores without a version field of their own (`remote-hosts`, `github-snapshots`, `navigation-history`) use a `{ version, entries }` envelope (`CodansCore/Persistence/VersionedFile.swift`).
 
 The shared JSON write primitive is atomic-rename persistence (`CodansCore/AtomicFileStore.swift`):
 1. Encode to temp file in the same directory
