@@ -28,6 +28,7 @@ public final class MethodRouter {
   private let eventHub: EventHub?
   private let terminalStreams: TerminalStreamRegistry?
   private let workflowHandlers: WorkflowHandlers?
+  private let agentTranscripts: AgentTranscriptService?
   private let logger = Logger(subsystem: "com.gumpw.codans.ipc", category: "router")
 
   init(
@@ -41,7 +42,8 @@ public final class MethodRouter {
     workspaceHandlers: WorkspaceHandlers? = nil,
     eventHub: EventHub? = nil,
     terminalStreams: TerminalStreamRegistry? = nil,
-    workflowHandlers: WorkflowHandlers? = nil
+    workflowHandlers: WorkflowHandlers? = nil,
+    agentTranscripts: AgentTranscriptService? = nil
   ) {
     self.systemHandlers = systemHandlers
     self.hierarchyHandlers = hierarchyHandlers
@@ -54,6 +56,7 @@ public final class MethodRouter {
     self.eventHub = eventHub
     self.terminalStreams = terminalStreams
     self.workflowHandlers = workflowHandlers
+    self.agentTranscripts = agentTranscripts
   }
 
   /// Route one decoded request to the appropriate handler. The handshake
@@ -84,6 +87,7 @@ public final class MethodRouter {
     if let outcome = await routeWorkspace(request) { return outcome }
     if let outcome = routeEvents(request) { return outcome }
     if let outcome = routeTerminalStream(request, context: context) { return outcome }
+    if let outcome = await routeAgentTranscript(request, context: context) { return outcome }
     if let outcome = await routeWorkflow(request, context: context) { return outcome }
     return notWired(request.method)
   }
@@ -105,6 +109,37 @@ public final class MethodRouter {
     }
     let subscription = hub.subscribe(topics: topics)
     return .streaming { subscription.jsonFrames() }
+  }
+
+  /// `agent.attachTranscript` (streaming) and `agent.readTranscript`: a
+  /// pane's agent conversation as rows, read from the agent's own record.
+  private func routeAgentTranscript(_ request: IPC.Request, context: CallerContext) async -> RouterOutcome? {
+    guard let service = agentTranscripts else { return nil }
+    switch request.method {
+    case .agentAttachTranscript:
+      guard request.stream else {
+        return .failed(
+          .invalidParams(message: "\(request.method.rawValue) requires stream: true on the request", path: nil))
+      }
+      let params: IPC.AgentAttachTranscriptRequest
+      do {
+        params = try request.params.decoded(as: IPC.AgentAttachTranscriptRequest.self)
+      } catch {
+        return .failed(.invalidParams(message: String(describing: error), path: ["paneID"]))
+      }
+      switch service.attach(params, caller: context.streamCallerKey) {
+      case .success(let session):
+        return .streaming { session.jsonFrames() }
+      case .failure(let error):
+        return .failed(error)
+      }
+    case .agentReadTranscript:
+      return await Self.asyncOutcome {
+        try await service.read(request.params.decoded(as: IPC.AgentReadTranscriptRequest.self))
+      }
+    default:
+      return nil
+    }
   }
 
   /// `pane.attachStream` — a live, read-only mirror of one pane. The

@@ -178,7 +178,7 @@ struct TerminalStreamRegistryTests {
 
   @Test
   func handshakeAdvertisesProtocolMinorTwo() {
-    #expect(SystemHandlers.Versions(server: "1", appBundle: "1").protocolMinor == 4)
+    #expect(SystemHandlers.Versions(server: "1", appBundle: "1").protocolMinor == 5)
   }
 
   // MARK: - Fixture

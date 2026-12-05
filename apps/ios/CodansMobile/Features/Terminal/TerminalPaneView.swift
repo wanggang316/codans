@@ -48,6 +48,10 @@ struct TerminalPaneView: View {
   var connectionStatus: String?
   /// The Mac's name, for the in-use notice.
   var macName: String?
+  /// The pane's agent conversation, when it is shown instead of the
+  /// terminal (D82). The terminal stays underneath, streaming: it carries
+  /// what the user sends and the agent's prompts.
+  var chat: StoreOf<TranscriptFeature>?
 
   private var hasKeyboard: Bool { keyboard != nil && store.isInteractive }
 
@@ -64,6 +68,14 @@ struct TerminalPaneView: View {
   var body: some View {
     VStack(spacing: 0) {
       screen
+        .overlay {
+          if let chat {
+            TranscriptView(
+              store: chat, agentName: agentStatus?.name, isAgentWorking: agentStatus?.kind == .working
+            )
+            .transition(.opacity)
+          }
+        }
         .overlay(alignment: .top) {
           topNotices.themeAnimation(isApproximateHintShown).themeAnimation(showsMacLayoutHint)
         }
@@ -72,7 +84,8 @@ struct TerminalPaneView: View {
       if showsInputChrome, let keyboard {
         if store.isInteractive {
           TerminalInputChrome(
-            store: store, agent: agent, agentStatus: agentStatus, keyboard: keyboard, onShortcut: onShortcut)
+            store: store, agent: agent, agentStatus: agentStatus, keyboard: keyboard, onShortcut: onShortcut,
+            showsKeys: chat == nil)
         } else {
           TerminalViewOnlyBar()
         }
@@ -187,6 +200,9 @@ struct TerminalPaneView: View {
       .padding(.horizontal, Theme.Space.sm)
       .padding(.top, Theme.Space.xs)
       .transition(.opacity)
+    } else if chat != nil {
+      // The rest is about the terminal's grid, which the chat covers.
+      EmptyView()
     } else if showsMacLayoutHint, store.isShowingMacLayout, !store.isStale {
       TerminalNotice(
         symbol: "macwindow",
@@ -260,7 +276,7 @@ struct TerminalPaneView: View {
       }
       HStack {
         Spacer()
-        if store.grid != nil, !store.screen.isFollowingBottom {
+        if chat == nil, store.grid != nil, !store.screen.isFollowingBottom {
           Button {
             store.screen.jumpToBottom()
           } label: {
@@ -302,6 +318,9 @@ struct TerminalInputChrome: View {
   var agentStatus: TerminalAgentStatus?
   let keyboard: TerminalKeyboardState
   var onShortcut: (TerminalHardwareShortcut) -> Void = { _ in }
+  /// False under a chat: the message bar alone, without the terminal's
+  /// keys. The compose card and the reply buttons stay.
+  var showsKeys = true
 
   @State private var keyboardMonitor = HardwareKeyboardMonitor()
 
@@ -334,6 +353,19 @@ struct TerminalInputChrome: View {
           }
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if !showsKeys {
+        if store.screen.promptOptions.isEmpty {
+          AgentMessageBar(
+            agentName: agentStatus?.name ?? "the agent",
+            isAgentWorking: agentStatus?.kind == .working,
+            isEnabled: store.canSendInput,
+            compose: {
+              keyboard.isFocused = false
+              keyboard.isComposing = true
+            },
+            stop: { store.send(.eventsRequested([.press("Escape")])) }
+          )
+        }
       } else if showsKeyBar {
         // The reply buttons take the row while the agent waits on a choice.
         if let agentStatus, store.screen.promptOptions.isEmpty {

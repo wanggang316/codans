@@ -1398,7 +1398,8 @@ final class AppState {
       terminalStreams: makeTerminalStreams(hierarchy: hierarchy, terminalEngine: terminalEngine),
       workflowHandlers: makeWorkflowHandlers(
         engine: workflowEngine, hierarchy: hierarchy, hierarchyClient: hierarchyClient,
-        settingsStore: settingsStore, terminalEngine: terminalEngine, handleRegistry: targetHandles)
+        settingsStore: settingsStore, terminalEngine: terminalEngine, handleRegistry: targetHandles),
+      agentTranscripts: makeAgentTranscripts(hierarchy: hierarchy, terminalEngine: terminalEngine)
     )
     let resolvedSocketPath = SocketPaths.resolve()
     let server = SocketServer(path: resolvedSocketPath, router: router)
@@ -1416,6 +1417,29 @@ final class AppState {
         "SocketServer bind failed at \(resolvedSocketPath, privacy: .public): \(String(describing: error), privacy: .public)"
       )
     }
+  }
+
+  /// `agent.attachTranscript` reads the record of the agent in a pane:
+  /// which agent, where, and which processes, so the record can be found.
+  private func makeAgentTranscripts(
+    hierarchy: HierarchyManager,
+    terminalEngine: TerminalEngine
+  ) -> AgentTranscriptService {
+    AgentTranscriptService(
+      dependencies: AgentTranscriptService.Dependencies(
+        context: { [weak hierarchy, weak terminalEngine] paneID in
+          guard let hierarchy, let pane = hierarchy.catalog.pane(paneID) else { return nil }
+          let catalog = hierarchy.catalog
+          let project = catalog.projectID(forPane: paneID).flatMap { id in catalog.projects.first { $0.id == id } }
+          let processes = hierarchy.processRegistry.foregroundJobs[paneID]?.processes ?? []
+          return PaneAgentContext(
+            agent: pane.agentKind,
+            isRemote: project?.isRemote ?? false,
+            cwd: terminalEngine?.ghosttyRuntime?.surface(for: paneID)?.info.pwd ?? pane.workingDirectory,
+            processIDs: Set(processes.map(\.pid)))
+        }
+      )
+    )
   }
 
   /// `pane.attachStream` sessions observe a pane's zmx daemon directly, so

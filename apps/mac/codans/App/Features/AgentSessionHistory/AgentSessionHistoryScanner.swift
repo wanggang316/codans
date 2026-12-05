@@ -86,7 +86,7 @@ nonisolated enum AgentSessionHistoryScanner {
   /// character with `-` (verified against the on-disk store:
   /// `/a/.b` → `-a--b`).
   static func claudeProjectDirName(for worktreePath: String) -> String {
-    String(worktreePath.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
+    ClaudeSessionLocator.projectDirName(for: worktreePath)
   }
 
   private static func claudeSessions(

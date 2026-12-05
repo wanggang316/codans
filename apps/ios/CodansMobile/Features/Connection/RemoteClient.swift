@@ -35,6 +35,10 @@ nonisolated struct RemoteSessionInfo: Equatable, Sendable {
   /// Whether the Mac gives this device a terminal seat of its own.
   var supportsSeats: Bool { protocolMinor >= 4 }
 
+  /// Whether the Mac serves an agent's conversation as rows
+  /// (`agent.attachTranscript`), for the chat view.
+  var supportsTranscripts: Bool { protocolMinor >= 5 }
+
   /// Whether `relay` is the Mac's answer: from minor 3 a nil relay means
   /// outside access is off. An older Mac has no answer at all, and must not
   /// erase a relay the phone learned from another build.
@@ -121,6 +125,14 @@ nonisolated struct RemoteClient: Sendable {
   var attachStream:
     @Sendable (_ paneID: String, _ seat: IPC.TerminalGridSize?, _ claim: IPC.TerminalSizeClaim?) async throws ->
       AsyncThrowingStream<IPC.TerminalStreamFrame, Error>
+  /// `agent.attachTranscript` on a connection of its own: the conversation
+  /// of the agent in a pane, as rows. The first frame is a `reset`.
+  var attachTranscript:
+    @Sendable (_ paneID: String) async throws -> AsyncThrowingStream<IPC.AgentTranscriptFrame, Error>
+  /// `agent.readTranscript`: the page of `sessionID`'s conversation before
+  /// `before`, an earlier page's `olderCursor`.
+  var readTranscript:
+    @Sendable (_ paneID: String, _ sessionID: String?, _ before: Int) async throws -> IPC.AgentTranscriptSnapshot
   /// `pane.setStreamSize`: this device's seat grid changed.
   var setSeatSize: @Sendable (_ paneID: String, _ size: IPC.TerminalGridSize) async throws -> Void
   /// `pane.claimSize`: take the pane's size now (true) or give it back (false).
@@ -209,6 +221,12 @@ nonisolated extension RemoteClient: DependencyKey {
       },
       launchAgent: { try await sessions.launchAgent(projectID: $0, worktreeID: $1, profile: $2, prompt: $3) },
       attachStream: { try await sessions.attachStream($0, seat: $1, claim: $2) },
+      attachTranscript: { try await sessions.attachTranscript($0) },
+      readTranscript: { paneID, sessionID, before in
+        try await retryingOnce {
+          try await sessions.readTranscript(paneID, sessionID: sessionID, before: before)
+        }
+      },
       setSeatSize: { try await sessions.setSeatSize($0, size: $1) },
       claimSize: { try await sessions.claimSize($0, claim: $1) },
       typeBytes: { try await sessions.typeBytes($0, bytes: $1) },
@@ -242,6 +260,8 @@ nonisolated extension RemoteClient: DependencyKey {
     listFiles: unimplemented("RemoteClient.listFiles"),
     launchAgent: unimplemented("RemoteClient.launchAgent"),
     attachStream: unimplemented("RemoteClient.attachStream"),
+    attachTranscript: unimplemented("RemoteClient.attachTranscript"),
+    readTranscript: unimplemented("RemoteClient.readTranscript"),
     setSeatSize: unimplemented("RemoteClient.setSeatSize"),
     claimSize: unimplemented("RemoteClient.claimSize"),
     typeBytes: unimplemented("RemoteClient.typeBytes"),
@@ -547,13 +567,34 @@ private actor LiveRemoteSessions {
   func attachStream(
     _ paneID: String, seat: IPC.TerminalGridSize?, claim: IPC.TerminalSizeClaim?
   ) async throws -> AsyncThrowingStream<IPC.TerminalStreamFrame, Error> {
-    guard let target = streamTarget else { throw RemoteRPCClient.ClientError.connectionClosed }
-    let generation = sessionGeneration
     // The Mac's own 16 ms, one frame of a 60 Hz display. At 33 ms a
     // full-screen program scrolled by a swipe redrew at 30 Hz at best,
     // each redraw up to two frames late, which read as stutter.
     let request = IPC.PaneAttachStreamRequest(
       paneID: try Self.paneID(paneID), coalesceMillis: 16, seat: seat, claim: claim)
+    return try await openStream(.paneAttachStream, params: request, as: IPC.TerminalStreamFrame.self)
+  }
+
+  func attachTranscript(_ paneID: String) async throws -> AsyncThrowingStream<IPC.AgentTranscriptFrame, Error> {
+    let request = IPC.AgentAttachTranscriptRequest(paneID: try Self.paneID(paneID))
+    return try await openStream(.agentAttachTranscript, params: request, as: IPC.AgentTranscriptFrame.self)
+  }
+
+  func readTranscript(_ paneID: String, sessionID: String?, before: Int) async throws -> IPC.AgentTranscriptSnapshot {
+    let request = IPC.AgentReadTranscriptRequest(
+      paneID: try Self.paneID(paneID), sessionID: sessionID, before: before)
+    return try await withControl { control in
+      try await control.call(.agentReadTranscript, params: request, as: IPC.AgentTranscriptSnapshot.self)
+    }
+  }
+
+  /// A streaming call on a connection of its own, closed when the stream
+  /// ends or its consumer stops iterating.
+  private func openStream<Params: Encodable & Sendable, Frame: Decodable & Sendable>(
+    _ method: IPC.Method, params request: Params, as frameType: Frame.Type
+  ) async throws -> AsyncThrowingStream<Frame, Error> {
+    guard let target = streamTarget else { throw RemoteRPCClient.ClientError.connectionClosed }
+    let generation = sessionGeneration
     let hello = HelloRequest(clientVersion: Self.clientVersion, clientBinary: "codans-mobile")
     let client: RemoteRPCClient
     if let mux {
@@ -571,15 +612,15 @@ private actor LiveRemoteSessions {
     }
     let id = UUID()
     streams[id] = client
-    let frames: AsyncThrowingStream<IPC.TerminalStreamFrame, Error>
+    let frames: AsyncThrowingStream<Frame, Error>
     do {
-      frames = try await client.subscribe(.paneAttachStream, params: request, as: IPC.TerminalStreamFrame.self)
+      frames = try await client.subscribe(method, params: request, as: frameType)
     } catch {
       await closeStream(id)
       throw error
     }
     // Relay so the connection closes with the stream, whichever side ends it.
-    let (relay, continuation) = AsyncThrowingStream<IPC.TerminalStreamFrame, Error>.makeStream()
+    let (relay, continuation) = AsyncThrowingStream<Frame, Error>.makeStream()
     let pump = Task {
       do {
         for try await frame in frames { continuation.yield(frame) }

@@ -23,9 +23,75 @@ struct AgentCommand: AsyncParsableCommand {
       AgentList.self,
       AgentStatus.self,
       AgentWait.self,
+      AgentTranscript.self,
       AgentLaunch.self,
     ]
   )
+}
+
+struct AgentTranscript: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    commandName: "transcript",
+    abstract: "Print the newest rows of the conversation of the agent in a pane.",
+    discussion: """
+      Reads the agent's own session record (Claude Code only), the same rows
+      the iOS app shows as a chat: prompts, answers, tool calls and their
+      results. `state` is ready, waiting (the agent runs but has written
+      nothing yet) or unavailable, with `reason` noAgent, unsupportedAgent or
+      remoteHost. Long tool output and diffs are cut (`isTruncated`).
+
+        codans agent transcript p7
+        codans agent transcript p7 --limit 200 --json
+      """
+  )
+
+  @OptionGroup var globals: GlobalOptions
+  @Argument(help: "Pane id, p<n> handle, @label, or 'current'.")
+  var pane: String = "current"
+  @Option(name: .long, help: "At least this many of the newest rows (default 80, at most 400).")
+  var limit: Int?
+
+  func run() async throws {
+    await CommandRunner.run(self, globals: globals) {
+      let client = CLISession.connect(globals: globals)
+      defer { Task { await client.shutdown() } }
+      let uuid = try await AliasResolver.resolve(pane, kind: .pane, client: client)
+      let snapshot: IPC.AgentTranscriptSnapshot = try await client.call(
+        .agentReadTranscript, params: IPC.AgentReadTranscriptRequest(paneID: PaneID(raw: uuid), limit: limit))
+      try Renderer.emit(AgentTranscriptRenderable(snapshot: snapshot), mode: globals.renderMode)
+    }
+  }
+}
+
+struct AgentTranscriptRenderable: Encodable, CustomStringConvertible {
+  let snapshot: IPC.AgentTranscriptSnapshot
+
+  func encode(to encoder: Encoder) throws {
+    try snapshot.encode(to: encoder)
+  }
+
+  var description: String {
+    guard snapshot.state == .ready else {
+      return "(\(snapshot.state.rawValue)\(snapshot.reason.map { ": \($0)" } ?? ""))"
+    }
+    guard !snapshot.items.isEmpty else { return "(empty)" }
+    return snapshot.items.map(Self.line).joined(separator: "\n")
+  }
+
+  static func line(_ item: AgentTranscriptItem) -> String {
+    let cut = item.isTruncated == true ? " […]" : ""
+    switch item.knownKind {
+    case .user: return "> \(item.text ?? "")\(cut)"
+    case .assistant: return "\(item.text ?? "")\(cut)"
+    case .toolCall: return "● \(item.toolName ?? "tool")\(item.toolSummary.map { "  \($0)" } ?? "")"
+    case .toolResult:
+      let mark = item.isError == true ? "✗" : "⎿"
+      let first = item.text?.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+      return "  \(mark) \(first)\(item.diff == nil ? "" : " (diff)")\(cut)"
+    case .notice: return "— \(item.text ?? "")"
+    case nil: return "(\(item.kind))"
+    }
+  }
 }
 
 struct AgentStatus: AsyncParsableCommand {
