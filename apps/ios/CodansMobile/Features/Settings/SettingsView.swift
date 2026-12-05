@@ -93,6 +93,8 @@ struct SettingsView: View {
     }
   }
 
+  @AppStorage("terminal.scrollProbe.shown") private var showsScrollProbe = false
+
   private var connectionSection: some View {
     Section {
       NavigationLink {
@@ -108,10 +110,14 @@ struct SettingsView: View {
             .font(.system(size: 15))
         }
       }
+      Toggle("Scroll diagnostics", isOn: $showsScrollProbe)
+        .tint(Color.ink)
     } header: {
       Text("Connection")
     } footer: {
-      Text("Access is set per device on your Mac, in Codans Settings › Remote Access.")
+      Text(
+        "Access is set per device on your Mac, in Codans Settings › Remote Access. "
+          + "Scroll diagnostics shows what each swipe over a full-screen program took, on the terminal.")
     }
   }
 

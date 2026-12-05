@@ -116,6 +116,7 @@ final class TerminalScreenModel {
     self.cols = cols
     self.rows = rows
     guard !isRecording else { return }
+    TerminalScrollProbe.shared.streamReset()
     view.resetScreen(cols: cols, rows: rows)
     host?.gridDidChange()
   }
@@ -135,7 +136,18 @@ final class TerminalScreenModel {
       commands.append(.feed(data))
       return
     }
-    view.feed(byteArray: [UInt8](data)[...])
+    view.programOutputWillFeed()
+    let probe = TerminalScrollProbe.shared
+    if probe.isMeasuring {
+      let start = DispatchTime.now().uptimeNanoseconds
+      view.feed(byteArray: [UInt8](data)[...])
+      probe.frame(
+        bytes: data.count, parseNanos: DispatchTime.now().uptimeNanoseconds - start,
+        updatesScreen: !view.getTerminal().synchronizedOutputActive)
+    } else {
+      view.feed(byteArray: [UInt8](data)[...])
+    }
+    view.programOutputFed(data)
     host?.outputDidArrive()
     queuePromptRead()
   }
