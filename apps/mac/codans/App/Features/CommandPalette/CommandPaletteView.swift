@@ -172,27 +172,19 @@ struct CommandPaletteView: View {
 
   private func row(_ item: CommandPaletteItem, selected: Bool) -> some View {
     HStack(spacing: 10) {
-      // Like the Agents view, the selected row darkens its glyph so selection
-      // does not rely on the background wash alone.
-      StoredIconGlyph(icon: item.icon)
-        .frame(width: 20)
-        .foregroundStyle(selected ? .primary : .secondary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).font(.system(size: 13))
-        if let subtitle = item.subtitle {
-          HStack(spacing: 4) {
+      if let worktreeRow = item.worktreeRow {
+        worktreeLabel(worktreeRow)
+      } else {
+        // Like the Agents view, the selected row darkens its glyph so selection
+        // does not rely on the background wash alone.
+        StoredIconGlyph(icon: item.icon)
+          .frame(width: 20)
+          .foregroundStyle(selected ? .primary : .secondary)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(item.title).font(.system(size: 13))
+          if let subtitle = item.subtitle {
             Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            // Same Remote Project marker as the sidebar Project row and the
-            // Agents View row, so a remote worktree reads apart from a local
-            // one with the same Project name.
-            if let authority = item.remoteAuthority {
-              Image(systemName: RemoteProjectMarker.symbol)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help(authority)
-                .accessibilityLabel("Remote host \(authority)")
-            }
           }
         }
       }
@@ -218,11 +210,35 @@ struct CommandPaletteView: View {
     }
   }
 
+  /// A worktree switch row: the same icon, headline, and context row as the
+  /// worktree detail header. The icon keeps its tint on the selected row;
+  /// the row background alone shows selection.
+  private func worktreeLabel(_ worktreeRow: CommandPaletteItem.WorktreeRow) -> some View {
+    WorktreeIdentityLabel(
+      identity: worktreeRow.identity,
+      worktreeID: worktreeRow.worktreeID,
+      snapshot: worktreeRow.snapshot,
+      gitPlatformKind: worktreeRow.gitPlatformKind,
+      // Center the 14pt icon in the 20pt glyph column of the generic rows and
+      // align the headline with their titles.
+      iconSpacing: 13,
+      rowSpacing: 2,
+      contextAccessibilityID: "command_palette.worktree_context"
+    ) {
+      Text(worktreeRow.identity.headline)
+        .font(.system(size: 13))
+        .lineLimit(1)
+    }
+    .padding(.leading, 3)
+  }
+
   /// The row label overrides the label of each child, the Remote Project
-  /// marker included, so a remote row names its host in the row label.
+  /// marker included, so a remote row names its host in the row label. A
+  /// worktree switch row names the action, which the row no longer shows.
   private func accessibilityLabel(for item: CommandPaletteItem) -> String {
-    guard let authority = item.remoteAuthority else { return item.title }
-    return "\(item.title), Remote host \(authority)"
+    let label = item.worktreeRow == nil ? item.title : "Switch to Worktree: \(item.title)"
+    guard let authority = item.remoteAuthority else { return label }
+    return "\(label), Remote host \(authority)"
   }
 
   /// Prefer the registry-derived chord when the item declares a `commandID` and the resolved

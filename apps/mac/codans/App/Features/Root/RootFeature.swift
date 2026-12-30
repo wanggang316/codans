@@ -1948,11 +1948,12 @@ struct RootFeature {
 
       case .commandPaletteToggle(let sourcePaneID):
         if state.commandPalette == nil {
+          let catalog = hierarchyClient.snapshot()
           state.commandPalette = CommandPaletteFeature.State(
             gitPlatform: state.gitPlatform.gitPlatformKind(
-              forProject: state.selection.projectID, worktreeID: state.selection.worktreeID))
+              forProject: state.selection.projectID, worktreeID: state.selection.worktreeID),
+            worktreeStatus: .init(catalog: catalog, gitPlatform: state.gitPlatform))
           let selection = state.selection
-          let catalog = hierarchyClient.snapshot()
           let descriptors = state.editor.descriptors
           let recency = CommandPaletteRecencyPersistence.load()
           // Menu-triggered palette opens have no source pane; fall back

@@ -24,11 +24,13 @@ enum CommandPaletteItems {
     editorDescriptors: [EditorDescriptor] = [],
     focusedPaneID: PaneID? = nil,
     paneFocusPrecise: Bool = false,
-    gitPlatform: GitPlatformKind? = nil
+    gitPlatform: GitPlatformKind? = nil,
+    worktreeStatus: WorktreeStatus = .init()
   ) -> [CommandPaletteItem] {
     var items = appItems()
     items.append(contentsOf: cancelWorkflowItems())
-    items.append(contentsOf: worktreeSwitchItems(selection: selection, catalog: catalog))
+    items.append(
+      contentsOf: worktreeSwitchItems(selection: selection, catalog: catalog, status: worktreeStatus))
     // Project-level maintenance commands surface whenever a Project is
     // selected, independent of whether a Worktree is also selected.
     let project = selection.projectID.flatMap { id in catalog.projects.first { $0.id == id } }
@@ -88,17 +90,23 @@ enum CommandPaletteItems {
     return items
   }
 
-  /// One "Switch to Worktree" item per live Worktree across every Project,
-  /// excluding the currently selected one. `subtitle` carries the Project
-  /// name so the fuzzy scorer's subtitle band matches a Project-name query —
-  /// typing a Project's name surfaces all of that Project's switch targets
-  /// without a dedicated Project row. Archived Worktrees are omitted (they're
-  /// soft-hidden from the sidebar and reachable only via the Archived sheet);
-  /// deleted Worktrees never reach here because deletion drops them from the
-  /// catalog.
+  /// Pull Request state of every Worktree when the palette opens. The switch
+  /// rows draw it in their icon, as the sidebar and the detail header do.
+  struct WorktreeStatus: Equatable {
+    var snapshots: [WorktreeID: PullRequestSnapshot] = [:]
+    var gitPlatformKinds: [WorktreeID: GitPlatformKind] = [:]
+  }
+
+  /// One switch item per live Worktree across every Project, excluding the
+  /// currently selected one. The row shows the Worktree the way the detail
+  /// header does (`WorktreeIdentity`); the visible title is its headline.
+  /// Archived Worktrees are omitted (they're soft-hidden from the sidebar and
+  /// reachable only via the Archived sheet); deleted Worktrees never reach
+  /// here because deletion drops them from the catalog.
   private static func worktreeSwitchItems(
     selection: HierarchySelection,
-    catalog: Catalog
+    catalog: Catalog,
+    status: WorktreeStatus
   ) -> [CommandPaletteItem] {
     var items: [CommandPaletteItem] = []
     for (projectIndex, project) in catalog.sidebarOrderedProjects.enumerated() {
@@ -111,22 +119,30 @@ enum CommandPaletteItems {
       let unlisted = project.worktrees.filter { !listedIDs.contains($0.id) }
       for (worktreeIndex, worktree) in (listed + unlisted).enumerated()
       where worktree.id != selection.worktreeID && !worktree.archived {
+        let identity = WorktreeIdentity(worktree: worktree, project: project)
         items.append(
           CommandPaletteItem(
             id: "worktree.select.\(worktree.id.raw.uuidString)",
-            title: "Switch to Worktree: \(worktree.name)",
-            subtitle: project.name,
+            title: identity.headline,
+            subtitle: identity.contextText,
             // Project name first so a Project-name query ranks high (and
-            // earns the leading-position bonus); worktree name included so
-            // it still matches without the decorative "Switch to Worktree:"
-            // prefix that otherwise pollutes fuzzy matching.
-            searchText: "\(project.name) \(worktree.name)",
+            // earns the leading-position bonus); the worktree name and
+            // "switch worktree" keep matching although the row shows neither.
+            searchText: "\(project.name) \(worktree.name) switch worktree",
             // The Project name as its own term scores the same for every
             // worktree of the Project, so a Project-name query ties them and
-            // the sidebar-order tie-break keeps them grouped.
-            searchTerms: [project.name] + (authority.map { [$0] } ?? []),
+            // the sidebar-order tie-break keeps them grouped. The branch is a
+            // term so a branch query matches it whole.
+            searchTerms: [project.name] + (worktree.branch.map { [$0] } ?? [])
+              + (authority.map { [$0] } ?? []),
             icon: "arrow.triangle.branch",
             remoteAuthority: authority,
+            worktreeRow: .init(
+              worktreeID: worktree.id,
+              identity: identity,
+              snapshot: status.snapshots[worktree.id],
+              gitPlatformKind: status.gitPlatformKinds[worktree.id]
+            ),
             sidebarOrder: .init(project: projectIndex, worktree: worktreeIndex),
             kind: .selectWorktree(project.id, worktree.id)
           )
@@ -794,5 +810,16 @@ enum CommandPaletteItems {
         kind: .windowAction(.close(from: focusedPaneID))
       ),
     ]
+  }
+}
+
+extension CommandPaletteItems.WorktreeStatus {
+  /// Reads the state of every Worktree in `catalog`. The Git Platform kind is
+  /// the Worktree's own, as the detail header reads it.
+  init(catalog: Catalog, gitPlatform: GitPlatformFeature.State) {
+    for worktree in catalog.projects.flatMap(\.worktrees) {
+      snapshots[worktree.id] = gitPlatform.snapshots[worktree.id]
+      gitPlatformKinds[worktree.id] = gitPlatform.gitPlatformKind(for: worktree.id)
+    }
   }
 }

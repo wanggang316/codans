@@ -121,27 +121,79 @@ struct CommandPaletteItemsTests {
   // MARK: - Worktree switch targets
 
   /// Every live Worktree except the selected one becomes a switch target.
-  /// Its subtitle is the Project name (for display), and its `searchText`
-  /// carries "<project> <worktree>" so a Project-name query ranks it in the
-  /// title band rather than sinking to the lower subtitle band.
+  /// The visible title is the branch, the subtitle the header's context row,
+  /// and the row carries the header identity. `searchText` keeps the Project
+  /// name first, the worktree name, and "switch worktree"; the branch is a
+  /// search term of its own.
   @Test
-  func worktreeSwitchItemsCarryProjectNameSubtitle() {
+  func worktreeSwitchItemsShowTheHeaderIdentity() throws {
     var catalog = Catalog()
-    var project = Project(name: "Acme", rootPath: "/tmp/acme", gitRoot: "/tmp/acme")
+    var project = Project(name: "Acme", rootPath: "/tmp/acme", gitRoot: "/tmp/acme", color: .purple)
     let selected = Worktree(name: "main", path: "/tmp/acme/main", branch: "main")
-    let other = Worktree(name: "feature", path: "/tmp/acme/feature", branch: "feature")
+    let other = Worktree(name: "feature", path: "/tmp/acme/feature", branch: "feat/login")
     project.worktrees = [selected, other]
     catalog.projects = [project]
     let selection = HierarchySelection(projectID: project.id, worktreeID: selected.id)
     let items = Self.withEmptySettings {
       CommandPaletteItems.build(selection: selection, catalog: catalog)
     }
-    let switchItem = items.first { $0.id == "worktree.select.\(other.id.raw.uuidString)" }
-    #expect(switchItem != nil)
-    #expect(switchItem?.subtitle == "Acme")
-    #expect(switchItem?.searchText == "Acme feature")
+    let switchItem = try #require(items.first { $0.id == "worktree.select.\(other.id.raw.uuidString)" })
+    #expect(switchItem.title == "feat/login")
+    #expect(switchItem.subtitle == "feature · Acme")
+    #expect(switchItem.searchText == "Acme feature switch worktree")
+    #expect(switchItem.searchTerms == ["Acme", "feat/login"])
+    let row = try #require(switchItem.worktreeRow)
+    #expect(row.worktreeID == other.id)
+    #expect(row.identity == WorktreeIdentity(worktree: other, project: project))
+    #expect(row.identity.projectColor == .purple)
+    #expect(row.snapshot == nil)
     // The selected worktree is never offered as its own switch target.
     #expect(!items.contains { $0.id == "worktree.select.\(selected.id.raw.uuidString)" })
+    // No other item draws a worktree row.
+    #expect(items.filter { $0.worktreeRow != nil }.count == 1)
+  }
+
+  /// The PR snapshot and Git Platform kind read when the palette opens reach
+  /// the switch row of their Worktree.
+  @Test
+  func worktreeSwitchItemsCarryPullRequestState() throws {
+    var catalog = Catalog()
+    var project = Project(name: "Acme", rootPath: "/tmp/acme", gitRoot: "/tmp/acme")
+    let other = Worktree(name: "feature", path: "/tmp/acme/feature", branch: "feature")
+    project.worktrees = [other]
+    catalog.projects = [project]
+    let snapshot = PullRequestSnapshot(
+      number: 6, title: "Login", state: .open, isDraft: false, headRefName: "feature",
+      author: "dev", additions: 1, deletions: 0, commitCount: 1,
+      url: try #require(URL(string: "https://example.com/6")), updatedAt: Date(timeIntervalSince1970: 0))
+    let items = Self.withEmptySettings {
+      CommandPaletteItems.build(
+        selection: Self.emptySelection, catalog: catalog,
+        worktreeStatus: .init(snapshots: [other.id: snapshot], gitPlatformKinds: [other.id: .gitlab]))
+    }
+    let row = try #require(items.first { $0.id == "worktree.select.\(other.id.raw.uuidString)" }?.worktreeRow)
+    #expect(row.snapshot == snapshot)
+    #expect(row.gitPlatformKind == .gitlab)
+  }
+
+  /// A "switch" query, the branch, and the worktree name still find a switch
+  /// item although the row no longer shows the "Switch to Worktree:" prefix.
+  @Test
+  func worktreeSwitchItemsMatchSwitchAndBranchQueries() throws {
+    var catalog = Catalog()
+    var project = Project(name: "Acme", rootPath: "/tmp/acme", gitRoot: "/tmp/acme")
+    let other = Worktree(name: "feature", path: "/tmp/acme/feature", branch: "feat/login")
+    project.worktrees = [other]
+    catalog.projects = [project]
+    let items = Self.withEmptySettings {
+      CommandPaletteItems.build(selection: Self.emptySelection, catalog: catalog)
+    }
+    let item = try #require(items.first { $0.id == "worktree.select.\(other.id.raw.uuidString)" })
+    for query in ["switch", "\"switch worktree\"", "\"feat/login\"", "feature", "Acme"] {
+      #expect(
+        CommandPaletteFuzzyScorer.score(item: item, query: query, recency: [:], now: 0) != nil,
+        "query \(query)")
+    }
   }
 
   /// Archived Worktrees are soft-hidden from the sidebar, so they must not
@@ -164,7 +216,7 @@ struct CommandPaletteItemsTests {
   }
 
   /// A Remote Project's switch items carry the host's display authority as
-  /// the marker data and as a search term; the visible title is unchanged.
+  /// the marker data and as a search term.
   /// Local switch items and every other item carry neither.
   @Test
   func remoteSwitchItemsCarryHostAuthority() {
@@ -186,7 +238,8 @@ struct CommandPaletteItemsTests {
     let localItem = items.first { $0.id == "worktree.select.\(localMain.id.raw.uuidString)" }
     #expect(remoteItem?.remoteAuthority == "dev@box:2222")
     #expect(remoteItem?.searchTerms.contains("dev@box:2222") == true)
-    #expect(remoteItem?.title == "Switch to Worktree: main")
+    #expect(remoteItem?.title == "main")
+    #expect(remoteItem?.worktreeRow?.identity.remoteAuthority == "dev@box:2222")
     #expect(localItem?.remoteAuthority == nil)
     #expect(localItem?.searchTerms.contains("dev@box:2222") == false)
     let others = items.filter { !$0.id.hasPrefix("worktree.select.") }
