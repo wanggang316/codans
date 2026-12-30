@@ -2076,12 +2076,15 @@ struct RootFeature {
           explicitPaneID: explicitPaneID, state: &state)
 
       case .workflowStart(.presented(.delegate(.dismiss))), .workflowStart(.dismiss):
+        // Parent dismissals can bypass cancelTapped before a queued effect starts.
+        state.workflowStart?.presentation.dismissed = true
         state.workflowStart = nil
         return .none
 
       case .workflowStart(.presented(.delegate(.started(_, let workflowName)))):
         // The panel's job ends the moment admission accepts; the run itself
         // is the engine's, and the AgentState panel is where it is watched.
+        state.workflowStart?.presentation.dismissed = true
         state.workflowStart = nil
         return .send(.statusBar(.push(.success("Started \(workflowName)"))))
 

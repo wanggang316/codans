@@ -91,15 +91,25 @@ struct WorkflowStartFeature {
   }
 
   /// Shown in place of the form when a repository-scoped file with `run:`
-  /// steps has not been trusted yet (D8). Trust is granted here or nowhere.
+  /// steps needs approval here or in Settings (ADR 0016).
   struct TrustPrompt: Equatable, Sendable {
     let path: String
     let sha256: String
     let commands: [String]
   }
 
+  /// Cancel can arrive before a queued effect has registered with TCA.
+  /// Every copy of this presentation must see dismissal synchronously.
+  @MainActor
+  final class Presentation: Equatable {
+    var dismissed = false
+
+    nonisolated static func == (lhs: Presentation, rhs: Presentation) -> Bool { lhs === rhs }
+  }
+
   @ObservableState
   struct State: Equatable {
+    let presentation = Presentation()
     let entry: WorkflowCatalogEntry
     let definition: WorkflowDefinition
     let source: Source
@@ -163,6 +173,33 @@ struct WorkflowStartFeature {
       return State(
         entry: entry, definition: definition, source: source, roles: roles, inputs: inputs,
         skippable: skippable)
+    }
+
+    /// Start from the new file's defaults and candidates. An old choice can
+    /// survive only if the new definition still offers it.
+    mutating func restoreDraft(from previous: State) {
+      for index in inputs.indices {
+        let input = inputs[index].input
+        guard let old = previous.inputs.first(where: { $0.id == input.name }),
+          old.input.kind == input.kind, old.text != Self.initialText(for: old.input)
+        else { continue }
+        let row = InputRow(input: input, text: old.text)
+        if row.isBlank ? !input.isRequired : Self.problem(with: row) == nil {
+          inputs[index].text = row.text
+        }
+      }
+      for index in roles.indices {
+        let role = roles[index]
+        guard let old = previous.roles.first(where: { $0.name == role.name && $0.source == role.source })
+        else { continue }
+        if role.profiles.contains(where: { $0.id == old.profileID }) { roles[index].profileID = old.profileID }
+        if role.panes.contains(where: { $0.id == old.paneID }) { roles[index].paneID = old.paneID }
+      }
+      let retained = skippable.filter {
+        previous.skipped.contains($0.stepID)
+          && previous.definition.step(id: $0.stepID) == definition.step(id: $0.stepID)
+      }
+      skipped = Set(Self.offerableSkips(retained).map(\.stepID))
     }
 
     /// The steps a user could actually leave out. Admission refuses a skip
@@ -292,7 +329,8 @@ struct WorkflowStartFeature {
         callerPaneID: nil,
         roles: roleOverrides,
         inputs: values,
-        skip: skipped.sorted())
+        skip: skipped.sorted(),
+        preview: .init(entry: entry, worktreePath: source.worktreePath))
     }
   }
 
@@ -304,6 +342,7 @@ struct WorkflowStartFeature {
     case runTapped
     case trustAndRunTapped
     case cancelTapped
+    case previewChanged(WorkflowCatalogEntry)
     /// Admission or the engine refused. `code` is the domain code the CLI
     /// branches on, so the panel can single out the one failure it can fix.
     case failed(code: String?, message: String, diagnostics: [String])
@@ -352,7 +391,7 @@ struct WorkflowStartFeature {
         return .none
 
       case .runTapped:
-        guard !state.isStarting else { return .none }
+        guard !state.isStarting, state.trust == nil else { return .none }
         if let problem = state.validationMessage {
           state.message = problem
           state.diagnostics = []
@@ -363,11 +402,15 @@ struct WorkflowStartFeature {
         state.diagnostics = []
         let request = state.request()
         let client = self.client
-        return .run { send in
+        return .run { @MainActor [presentation = state.presentation] send in
+          guard !presentation.dismissed, !Task.isCancelled else { return }
           do {
-            let admitted = try await client.admit(request)
+            let admitted = try client.admit(request)
+            guard !presentation.dismissed, !Task.isCancelled else { return }
             let runID = try await client.start(admitted.configuration, admitted.entry)
-            await send(.started(runID))
+            send(.started(runID))
+          } catch let change as WorkflowAdmission.PreviewChanged {
+            send(.previewChanged(change.entry))
           } catch let error as IPCError {
             let hint: [String]
             if case .domain(_, _, let text) = error, let text {
@@ -375,23 +418,38 @@ struct WorkflowStartFeature {
             } else {
               hint = []
             }
-            await send(
-              .failed(code: Self.domainCode(error), message: error.displayMessage, diagnostics: hint))
+            send(.failed(code: Self.domainCode(error), message: error.displayMessage, diagnostics: hint))
           } catch {
-            await send(.failed(code: nil, message: error.localizedDescription, diagnostics: []))
+            send(.failed(code: nil, message: error.localizedDescription, diagnostics: []))
           }
         }
+
+      case .previewChanged(let entry):
+        guard state.isStarting else { return .none }
+        state.isStarting = false
+        guard
+          var refreshed = State.make(
+            entry: entry, source: state.source, agents: client.agentSettings(),
+            workflows: client.workflowSettings(), panes: client.freeAgentPanes(state.source.worktreeID))
+        else { return .none }
+        refreshed.restoreDraft(from: state)
+        refreshed.message =
+          "Workflow changed. Review this version and choose Run again.\n\(entry.path) · \(entry.sha256.prefix(12))"
+        state = refreshed
+        return .none
 
       case .trustAndRunTapped:
         guard let trust = state.trust else { return .none }
         state.trust = nil
         let client = self.client
-        return .run { send in
-          await client.trust(trust.path, trust.sha256)
-          await send(.runTapped)
+        return .run { @MainActor [presentation = state.presentation] send in
+          guard !presentation.dismissed, !Task.isCancelled else { return }
+          client.trust(trust.path, trust.sha256)
+          send(.runTapped)
         }
 
       case .failed(let code, let message, let diagnostics):
+        guard state.isStarting else { return .none }
         state.isStarting = false
         // The one refusal the panel can lift: show what the file would run
         // and let the user agree to it, right here.
@@ -409,10 +467,13 @@ struct WorkflowStartFeature {
         return .none
 
       case .started(let runID):
+        guard state.isStarting else { return .none }
         state.isStarting = false
         return .send(.delegate(.started(runID: runID, workflowName: state.definition.name)))
 
       case .cancelTapped:
+        state.isStarting = false
+        state.presentation.dismissed = true
         return .send(.delegate(.dismiss))
 
       case .delegate:

@@ -19,6 +19,7 @@ struct WorkflowHandlersTests {
 
   struct Harness {
     let handlers: WorkflowHandlers
+    let admission: WorkflowAdmission
     let engine: WorkflowEngine
     let registry: WorkflowActivationRegistry
     let settings: SettingsStore
@@ -135,8 +136,8 @@ struct WorkflowHandlersTests {
       addressOf: addressOf
     )
     return Harness(
-      handlers: handlers, engine: engine, registry: registry, settings: settings, world: world, root: root,
-      workflows: workflows, paneID: pane.id, otherPaneID: other.id, worktreeID: worktree.id)
+      handlers: handlers, admission: admission, engine: engine, registry: registry, settings: settings, world: world,
+      root: root, workflows: workflows, paneID: pane.id, otherPaneID: other.id, worktreeID: worktree.id)
   }
 
   static func domainCode(_ body: () async throws -> some Any) async -> String? {
