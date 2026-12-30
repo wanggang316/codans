@@ -42,7 +42,7 @@ final class HierarchyHandlers {
   // internal rather than private for that reason only.
   let manager: HierarchyManager
   let envProvider: @MainActor (ProjectID) -> [String: String]
-  private let settingsProvider: @MainActor () -> Settings
+  let settingsProvider: @MainActor () -> Settings
   /// Closure that sends `.kill` to the zmx daemon backing `paneID` and
   /// waits for its control socket to disappear. Returns once the daemon
   /// is gone or the bounded timeout elapses. Injected so handlers stay
@@ -97,6 +97,10 @@ final class HierarchyHandlers {
   /// dropped — for `deleteFromDisk`. Returns the client's non-fatal
   /// warning. `nil` makes `deleteFromDisk` unsupported (tests, harness).
   private let worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)?
+  /// The sidebar's Archive flow (`WorktreeArchiveLifecycle`): run scripts
+  /// stopped, the project's archive script run, the worktree hidden. `nil`
+  /// makes `hierarchy.archiveWorktree` unsupported (tests, harness).
+  let worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)?
   /// `git worktree prune` for a repository root, returning how many stale
   /// registrations went away — the sidebar's Prune Worktrees. `nil` makes
   /// `hierarchy.pruneWorktrees` unsupported (tests, harness).
@@ -105,6 +109,9 @@ final class HierarchyHandlers {
   /// for `hierarchy.createWorktree`'s `agentProfile` / `agent`. `nil` makes
   /// those params unsupported (tests, harness).
   private let agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)?
+  /// The branches of a repository root, for `hierarchy.worktreeOptions`.
+  /// `nil` makes the method answer with empty lists (tests, harness).
+  let worktreeBranches: (@MainActor @Sendable (URL) async -> WorktreeBranches)?
   private let logger = Logger(subsystem: "com.gumpw.codans.ipc", category: "hierarchy")
 
   init(
@@ -122,8 +129,10 @@ final class HierarchyHandlers {
     worktreeCreator: (@MainActor @Sendable (CreateWorktreeSpec) async throws -> URL)? = nil,
     defaultBaseRef: @escaping @MainActor (URL) async -> String? = { _ in nil },
     worktreeRemover: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> String?)? = nil,
+    worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)? = nil,
     worktreePruner: (@MainActor @Sendable (URL) async throws -> Int)? = nil,
-    agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)? = nil
+    agentLauncher: (@MainActor @Sendable (AgentLaunchSpec) async throws -> AgentLaunchOutcome)? = nil,
+    worktreeBranches: (@MainActor @Sendable (URL) async -> WorktreeBranches)? = nil
   ) {
     self.manager = manager
     self.handleRegistry = handleRegistry
@@ -139,8 +148,10 @@ final class HierarchyHandlers {
     self.worktreeCreator = worktreeCreator
     self.defaultBaseRef = defaultBaseRef
     self.worktreeRemover = worktreeRemover
+    self.worktreeArchiver = worktreeArchiver
     self.worktreePruner = worktreePruner
     self.agentLauncher = agentLauncher
+    self.worktreeBranches = worktreeBranches
   }
 
   // MARK: - Error mapping
@@ -557,12 +568,21 @@ final class HierarchyHandlers {
     /// Agent token (claude, codex, …) narrowing or standing in for
     /// `agentProfile`.
     public let agent: String?
+    /// Overrides of the project's fetch / copy settings for this worktree,
+    /// the New Worktree form's switches. Absent ⇒ the settings apply.
+    public let fetchOrigin: Bool?
+    public let copyIgnored: Bool?
+    public let copyUntracked: Bool?
 
     public init(
       projectID: ProjectID, name: String, path: String?, branch: String?,
       reuseExisting: Bool?, baseRef: String? = nil,
-      agentProfile: String? = nil, agent: String? = nil
+      agentProfile: String? = nil, agent: String? = nil,
+      fetchOrigin: Bool? = nil, copyIgnored: Bool? = nil, copyUntracked: Bool? = nil
     ) {
+      self.fetchOrigin = fetchOrigin
+      self.copyIgnored = copyIgnored
+      self.copyUntracked = copyUntracked
       self.projectID = projectID
       self.name = name
       self.path = path
@@ -791,9 +811,10 @@ final class HierarchyHandlers {
       baseDirectory: target.deletingLastPathComponent(),
       name: branch,
       baseRef: baseRef,
-      fetchOrigin: projectGit?.fetchRemoteOnWorktreeCreate ?? worktree.fetchRemoteOnCreate,
-      copyIgnored: projectGit?.copyIgnoredOnWorktreeCreate ?? worktree.copyIgnoredOnCreate,
-      copyUntracked: projectGit?.copyUntrackedOnWorktreeCreate ?? worktree.copyUntrackedOnCreate,
+      fetchOrigin: req.fetchOrigin ?? projectGit?.fetchRemoteOnWorktreeCreate ?? worktree.fetchRemoteOnCreate,
+      copyIgnored: req.copyIgnored ?? projectGit?.copyIgnoredOnWorktreeCreate ?? worktree.copyIgnoredOnCreate,
+      copyUntracked: req.copyUntracked ?? projectGit?.copyUntrackedOnWorktreeCreate
+        ?? worktree.copyUntrackedOnCreate,
       setupCommand: projectGit?.createScript?.command,
       pathOverride: target
     )
@@ -942,17 +963,19 @@ final class HierarchyHandlers {
     }
   }
 
-  /// The cwd a new pane in (`projectID`, `worktreeID`) starts in. Local
-  /// projects take `requested` as-is; a remote project accepts it only when
-  /// it targets the worktree (or a subpath) on the host, else the worktree
-  /// root — see `openPane` for why.
+  /// The cwd a new pane in (`projectID`, `worktreeID`) starts in. An empty
+  /// `requested` means the worktree root: the phone's hierarchy carries no
+  /// worktree paths. Local projects otherwise take `requested` as-is; a
+  /// remote project accepts it only when it targets the worktree (or a
+  /// subpath) on the host, else the worktree root — see `openPane` for why.
   func effectiveWorkingDirectory(
     _ requested: String, projectID: ProjectID, worktreeID: WorktreeID
   ) -> String {
     guard let project = manager.catalog.projects.first(where: { $0.id == projectID }),
-      project.isRemote,
       let worktree = project.worktrees.first(where: { $0.id == worktreeID })
     else { return requested }
+    if requested.isEmpty { return worktree.path }
+    guard project.isRemote else { return requested }
     let normalized = HierarchyManager.normalizeRemotePath(requested)
     let root = HierarchyManager.normalizeRemotePath(worktree.path)
     if normalized != root, !normalized.hasPrefix(root + "/") {
@@ -1099,6 +1122,9 @@ final class HierarchyHandlers {
     public let worktreeID: WorktreeID
     public let projectID: ProjectID
   }
+  /// `hierarchy.closePane` — removes the pane from its tab and ends its
+  /// shell: the surface teardown kills the pane's zmx daemon. It is not a
+  /// detach; nothing can reattach afterwards.
   public func closePane(_ params: JSONValue) async -> RouterOutcome {
     await Task.yield()
     let req: PaneLocatorParams
@@ -1127,9 +1153,10 @@ final class HierarchyHandlers {
   /// control socket to vanish), drops the persisted session-catalog
   /// entry, and removes the pane from the in-memory hierarchy.
   ///
-  /// Distinct from `hierarchy.closePane`: the latter detaches the
-  /// libghostty surface so a future attach can resume the same daemon;
-  /// this verb guarantees the daemon is gone before returning.
+  /// Distinct from `hierarchy.closePane`, which also ends the pane's
+  /// shell (its surface teardown sends the daemon `.kill`) but neither
+  /// waits for the daemon to go nor reaps sessions.json; this verb
+  /// guarantees the daemon is gone before returning.
   ///
   /// Returns `closed == false` (without raising) when the pane is not
   /// present in the catalog — the CLI maps that to a non-zero exit so

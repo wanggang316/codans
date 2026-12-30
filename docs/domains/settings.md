@@ -15,6 +15,7 @@ This page owns the `Settings` model, `settings.json` and its version, recovery o
 | The Host list | [Remote projects](remote-projects.md) |
 | Agent profiles | [Agent profiles and handoff](agent-profiles-and-handoff.md) |
 | Workflow bindings and trust | [Workflow](workflow.md) |
+| Remote gateway, pairing, outside access and keep-awake | [Remote access](ios-companion.md) |
 | Other stores and their file formats | [Architecture › Persistence](../architecture.md#persistence) |
 
 ## The model
@@ -29,6 +30,7 @@ Settings (version 3)
 ├── developer
 ├── agents         agent profiles
 ├── workflows      workflow switches, bindings, trust
+├── remoteAccess   gateway, relay and keep-awake switches (all default off)
 └── projects: [ProjectID: ProjectSettings]
         ├── defaultEditor, worktreesDirectory      (nil = use the global value)
         ├── envVars, scripts
@@ -111,13 +113,14 @@ Global panes, in three groups in the sidebar:
 | Integrations | Links for the CLI and the bundled skills; stores nothing in `settings.json` | [CLI](cli.md) |
 | Workflows | `workflows` | [Workflow](workflow.md) |
 | Remote Hosts | The Host list in `catalog.json` | [Remote projects](remote-projects.md) |
+| Remote Access | `remoteAccess` preferences and paired-device management (paired state and keys are not settings) | [Remote access](ios-companion.md) |
 
 Each Project has one page. Its General section writes identity to the catalog. Its other sections write `projects[pid]` through `SettingsWriter`.
 
 ## Traps
 
 - **"I set it, but nothing changed."** First check which app is running and which config root it uses: a Debug build reads `~/.codans-dev/config/settings.json`, not the Release file. Then check for a second instance or a hand edit made while the app ran.
-- **The crash-reporting bootstrap reads the file directly.** Sentry starts before `SettingsStore` exists, so it decodes `settings.json` itself, read-only, and uses defaults when the file is not version 3. Do not copy this pattern for other readers.
+- **The crash-reporting bootstrap reads the file directly.** `CrashReporting.loadSettingsForBootstrap()` independently decodes `settings.json`; missing or undecodable data falls back to defaults. Debug builds and valid opt-outs short-circuit bootstrap. Do not copy this exception for other readers.
 - **Saving stays off after a failed backup.** Changes in the window then apply for the session only. The log of the `com.gumpw.codans.persistence` subsystem shows the reason.
 
 ## Implementation shape

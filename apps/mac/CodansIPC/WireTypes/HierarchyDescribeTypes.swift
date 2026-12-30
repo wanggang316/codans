@@ -1,3 +1,4 @@
+import CodansCore
 import Foundation
 
 extension IPC {
@@ -9,6 +10,42 @@ extension IPC {
 
     public init(id: UUID) {
       self.id = id
+    }
+  }
+
+  /// `hierarchy.worktreeOptions`: what the New Worktree form of a project
+  /// offers and starts from, so a remote New Agent page can show the same
+  /// choices as the Mac's dialog.
+  public struct WorktreeOptions: Codable, Equatable, Sendable {
+    /// Refs a new branch can start from, in git's order: local branches and
+    /// remote-tracking refs.
+    public let baseRefs: [String]
+    public let localBranches: [String]
+    /// Branches a worktree of the project holds, archived ones included. A
+    /// new worktree cannot check any of them out.
+    public let heldBranches: [String]
+    /// The base ref the form preselects: the project's pinned one, else the
+    /// repository's default remote branch.
+    public let defaultBaseRef: String?
+    /// The project's effective defaults for the three switches.
+    public let fetchOrigin: Bool
+    public let copyIgnored: Bool
+    public let copyUntracked: Bool
+    /// False where copying does not apply (a project on another host).
+    public let supportsCopy: Bool
+
+    public init(
+      baseRefs: [String], localBranches: [String], heldBranches: [String], defaultBaseRef: String?,
+      fetchOrigin: Bool, copyIgnored: Bool, copyUntracked: Bool, supportsCopy: Bool
+    ) {
+      self.baseRefs = baseRefs
+      self.localBranches = localBranches
+      self.heldBranches = heldBranches
+      self.defaultBaseRef = defaultBaseRef
+      self.fetchOrigin = fetchOrigin
+      self.copyIgnored = copyIgnored
+      self.copyUntracked = copyUntracked
+      self.supportsCopy = supportsCopy
     }
   }
 
@@ -189,6 +226,49 @@ extension IPC {
       self.isLive = isLive
       self.isFocused = isFocused
       self.isAttached = isAttached
+    }
+  }
+
+  /// Params for `hierarchy.listFiles`: one directory of a project's working
+  /// tree. With `worktreeID` the tree is that worktree; without it, the
+  /// project's main checkout or its one directory. `path` is relative to
+  /// the tree's root; absent is the root.
+  public struct FileListRequest: Codable, Equatable, Sendable {
+    public let projectID: ProjectID
+    public let worktreeID: WorktreeID?
+    public let path: String?
+
+    public init(projectID: ProjectID, worktreeID: WorktreeID? = nil, path: String? = nil) {
+      self.projectID = projectID
+      self.worktreeID = worktreeID
+      self.path = path
+    }
+  }
+
+  public struct FileEntry: Codable, Equatable, Sendable, Identifiable {
+    public let name: String
+    public let isDirectory: Bool
+
+    public var id: String { name }
+
+    public init(name: String, isDirectory: Bool) {
+      self.name = name
+      self.isDirectory = isDirectory
+    }
+  }
+
+  public struct FileListResponse: Codable, Equatable, Sendable {
+    /// The listed directory, relative to the tree's root; empty is the root.
+    public let path: String
+    /// Directories first, each group by name.
+    public let entries: [FileEntry]
+    /// The directory has more entries than one answer carries.
+    public let isTruncated: Bool
+
+    public init(path: String, entries: [FileEntry], isTruncated: Bool) {
+      self.path = path
+      self.entries = entries
+      self.isTruncated = isTruncated
     }
   }
 }

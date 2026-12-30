@@ -72,6 +72,10 @@ struct LazyPaneHost: View {
           .overlay {
             PaneLinkHoverBanner(surface: surface)
           }
+          // A paired device is using the pane, at its size.
+          .overlay {
+            RemoteInUseOverlay(paneID: store.paneID)
+          }
           // Right-click menu. Attached only on `.ready` so loading / failure
           // placeholders do not get a stale menu; placed before `.animation`
           // so the animation envelope wraps the menu modifier too.
@@ -166,17 +170,21 @@ struct LazyPaneHost: View {
   /// System text colours follow the app appearance, not the terminal theme,
   /// so the backdrop also pins the colour scheme its luminance implies —
   /// otherwise a dark theme under a light app renders dark-on-dark copy.
-  private var terminalBackdrop: TerminalBackdrop {
-    let background = GhosttyRuntime.shared?.backgroundColor() ?? .underPageBackgroundColor
-    let perceived = background.perceivedAppearance?.bestMatch(from: [.darkAqua, .aqua])
-    let scheme: ColorScheme = perceived.map { $0 == .darkAqua ? .dark : .light } ?? colorScheme
-    return TerminalBackdrop(background: background, colorScheme: scheme)
-  }
+  private var terminalBackdrop: TerminalBackdrop { .current(fallback: colorScheme) }
 }
 
-private struct TerminalBackdrop: ViewModifier {
+/// The terminal theme's background and the colour scheme its luminance
+/// implies, for chrome drawn over or in place of a surface.
+struct TerminalBackdrop: ViewModifier {
   let background: NSColor
   let colorScheme: ColorScheme
+
+  static func current(fallback: ColorScheme) -> TerminalBackdrop {
+    let background = GhosttyRuntime.shared?.backgroundColor() ?? .underPageBackgroundColor
+    let perceived = background.perceivedAppearance?.bestMatch(from: [.darkAqua, .aqua])
+    let scheme: ColorScheme = perceived.map { $0 == .darkAqua ? .dark : .light } ?? fallback
+    return TerminalBackdrop(background: background, colorScheme: scheme)
+  }
 
   func body(content: Content) -> some View {
     content

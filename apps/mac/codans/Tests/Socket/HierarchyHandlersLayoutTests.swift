@@ -58,6 +58,115 @@ struct HierarchyHandlersLayoutTests {
   }
 
   @Test
+  func setWorktreePinnedPinsAndUnpinsALinkedWorktree() async throws {
+    let linked = Worktree(name: "feat", path: "/repo-feat", branch: "feat")
+    let fixture = Fixture(linkedWorktrees: [linked])
+
+    let pinned = await fixture.handlers.setWorktreePinned(
+      try JSONValue.encoded(
+        HierarchyHandlers.SetWorktreePinnedParams(id: linked.id, projectID: fixture.project.id, pinned: true)))
+    let result: HierarchyHandlers.SetWorktreePinnedResult = try Self.decodeUnary(pinned)
+    #expect(result.pinned)
+    #expect(fixture.manager.catalog.projects[0].worktrees.first { $0.id == linked.id }?.isPinned == true)
+
+    _ = await fixture.handlers.setWorktreePinned(
+      try JSONValue.encoded(
+        HierarchyHandlers.SetWorktreePinnedParams(id: linked.id, projectID: fixture.project.id, pinned: false)))
+    #expect(fixture.manager.catalog.projects[0].worktrees.first { $0.id == linked.id }?.isPinned == false)
+  }
+
+  @Test
+  func setWorktreePinnedRefusesTheMainCheckoutAndAnUnknownWorktree() async throws {
+    let fixture = Fixture()
+
+    let main = await fixture.handlers.setWorktreePinned(
+      try JSONValue.encoded(
+        HierarchyHandlers.SetWorktreePinnedParams(
+          id: fixture.worktree.id, projectID: fixture.project.id, pinned: true)))
+    guard case .failed(.invalidParams) = main else {
+      Issue.record("expected .invalidParams, got \(main)")
+      return
+    }
+    #expect(fixture.manager.catalog.projects[0].worktrees[0].isPinned == false)
+
+    let unknown = await fixture.handlers.setWorktreePinned(
+      try JSONValue.encoded(
+        HierarchyHandlers.SetWorktreePinnedParams(id: WorktreeID(), projectID: fixture.project.id, pinned: true)))
+    guard case .failed(.notFound) = unknown else {
+      Issue.record("expected .notFound, got \(unknown)")
+      return
+    }
+  }
+
+  @Test
+  func archiveWorktreeRunsTheArchiveFlowForALinkedWorktree() async throws {
+    let linked = Worktree(name: "feat", path: "/repo-feat", branch: "feat")
+    let calls = CallBox()
+    let fixture = Fixture(
+      linkedWorktrees: [linked], worktreeArchiver: { worktreeID, _ in calls.archived.append(worktreeID) })
+
+    let outcome = await fixture.handlers.archiveWorktree(
+      try JSONValue.encoded(
+        HierarchyHandlers.ArchiveWorktreeParams(id: linked.id, projectID: fixture.project.id)))
+    let result: HierarchyHandlers.ArchiveWorktreeResult = try Self.decodeUnary(outcome)
+    #expect(result.archived)
+    #expect(calls.archived == [linked.id])
+  }
+
+  @Test
+  func archiveWorktreeAnswersWithoutASecondRunWhenAlreadyArchived() async throws {
+    var linked = Worktree(name: "feat", path: "/repo-feat", branch: "feat")
+    linked.archived = true
+    let calls = CallBox()
+    let fixture = Fixture(
+      linkedWorktrees: [linked], worktreeArchiver: { worktreeID, _ in calls.archived.append(worktreeID) })
+
+    let outcome = await fixture.handlers.archiveWorktree(
+      try JSONValue.encoded(
+        HierarchyHandlers.ArchiveWorktreeParams(id: linked.id, projectID: fixture.project.id)))
+    let result: HierarchyHandlers.ArchiveWorktreeResult = try Self.decodeUnary(outcome)
+    #expect(result.archived)
+    #expect(calls.archived.isEmpty)
+  }
+
+  @Test
+  func archiveWorktreeRefusesTheMainCheckoutAndAnUnknownWorktree() async throws {
+    let calls = CallBox()
+    let fixture = Fixture(worktreeArchiver: { worktreeID, _ in calls.archived.append(worktreeID) })
+
+    let main = await fixture.handlers.archiveWorktree(
+      try JSONValue.encoded(
+        HierarchyHandlers.ArchiveWorktreeParams(id: fixture.worktree.id, projectID: fixture.project.id)))
+    guard case .failed(.invalidParams) = main else {
+      Issue.record("expected .invalidParams, got \(main)")
+      return
+    }
+
+    let unknown = await fixture.handlers.archiveWorktree(
+      try JSONValue.encoded(
+        HierarchyHandlers.ArchiveWorktreeParams(id: WorktreeID(), projectID: fixture.project.id)))
+    guard case .failed(.notFound) = unknown else {
+      Issue.record("expected .notFound, got \(unknown)")
+      return
+    }
+    #expect(calls.archived.isEmpty)
+  }
+
+  @Test
+  func archiveWorktreeIsUnsupportedWithoutTheArchiveFlow() async throws {
+    let linked = Worktree(name: "feat", path: "/repo-feat", branch: "feat")
+    let fixture = Fixture(linkedWorktrees: [linked])
+
+    let outcome = await fixture.handlers.archiveWorktree(
+      try JSONValue.encoded(
+        HierarchyHandlers.ArchiveWorktreeParams(id: linked.id, projectID: fixture.project.id)))
+    guard case .failed(.unsupported) = outcome else {
+      Issue.record("expected .unsupported, got \(outcome)")
+      return
+    }
+  }
+
+  @Test
   func renameTabSetsAndClearsTheUserTitle() async throws {
     let fixture = Fixture()
 
@@ -262,6 +371,7 @@ struct HierarchyHandlersLayoutTests {
   private final class CallBox {
     var prunedRoots: [String] = []
     var reconciled: [ProjectID] = []
+    var archived: [WorktreeID] = []
   }
 
   /// One git project, one worktree, one tab with two panes side by side.
@@ -278,9 +388,11 @@ struct HierarchyHandlersLayoutTests {
 
     init(
       gitRoot: String? = "/repo",
+      linkedWorktrees: [Worktree] = [],
       env: [String: String] = [:],
       reconcileWorktrees: @escaping @MainActor (ProjectID) async -> Void = { _ in },
-      worktreePruner: (@MainActor @Sendable (URL) async throws -> Int)? = nil
+      worktreePruner: (@MainActor @Sendable (URL) async throws -> Int)? = nil,
+      worktreeArchiver: (@MainActor @Sendable (WorktreeID, ProjectID) async throws -> Void)? = nil
     ) {
       let pane1 = Pane(workingDirectory: "/repo")
       let pane2 = Pane(workingDirectory: "/repo")
@@ -288,7 +400,7 @@ struct HierarchyHandlersLayoutTests {
       let splitTree = try! SplitTree(leaf: pane1.id).inserting(pane2.id, at: pane1.id, direction: .right)
       let tab = Tab(splitTree: splitTree, panes: [pane1, pane2])
       let worktree = Worktree(name: "main", path: "/repo", branch: "main", tabs: [tab])
-      let project = Project(name: "repo", rootPath: "/repo", gitRoot: gitRoot, worktrees: [worktree])
+      let project = Project(name: "repo", rootPath: "/repo", gitRoot: gitRoot, worktrees: [worktree] + linkedWorktrees)
       let manager = HierarchyManager(
         catalog: Catalog(projects: [project]),
         store: CatalogStore(
@@ -302,6 +414,7 @@ struct HierarchyHandlersLayoutTests {
         manager: manager,
         envProvider: { _ in env },
         reconcileWorktrees: reconcileWorktrees,
+        worktreeArchiver: worktreeArchiver,
         worktreePruner: worktreePruner
       )
       self.project = project

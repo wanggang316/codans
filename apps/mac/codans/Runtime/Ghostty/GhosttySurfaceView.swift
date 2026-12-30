@@ -59,6 +59,11 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
   }
 
   let paneID: PaneID
+  /// Runs after every geometry push to libghostty, which may or may not
+  /// have changed the grid; the owner compares sizes. `sized` is true when
+  /// the push carried a real (non-zero) pixel size, i.e. the view is laid
+  /// out on screen.
+  var onGeometryPushed: (@MainActor (_ sized: Bool) -> Void)?
   private var surface: ghostty_surface_t?
   private var markedText = NSMutableAttributedString()
   private var trackingArea: NSTrackingArea?
@@ -193,10 +198,16 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
     lastOcclusion = nil
   }
 
+  /// The content scale, read through `convertToBacking` like the pixel size
+  /// it is paired with. During a display change (sleep and wake, a monitor
+  /// reprobe) `window.backingScaleFactor` can switch before the view's own
+  /// backing conversion does. A scale from one source and a pixel size from
+  /// the other gives libghostty a grid of twice or half the real width, and
+  /// that grid goes to the PTY: a running TUI then reflows its screen and
+  /// stays garbled after the geometry recovers.
   func backingScaleFactor() -> Double {
-    if let window { return window.backingScaleFactor }
-    if let screen = NSScreen.main { return screen.backingScaleFactor }
-    return 2.0
+    let unit = convertToBacking(NSSize(width: 1, height: 1))
+    return unit.width > 0 ? Double(unit.width) : 2.0
   }
 
   // MARK: - NSResponder
@@ -447,9 +458,11 @@ final class GhosttySurfaceView: NSView, NSTextInputClient {
     ghostty_surface_set_content_scale(surface, scale, scale)
     // ghostty_surface_set_size takes device-pixel dimensions.
     let px = convertToBacking(bounds.size)
-    if px.width > 0, px.height > 0 {
+    let sized = px.width > 0 && px.height > 0
+    if sized {
       ghostty_surface_set_size(surface, UInt32(px.width), UInt32(px.height))
     }
+    onGeometryPushed?(sized)
   }
 
   /// Recover rendering after the surface was hidden and shown again (display

@@ -1693,17 +1693,10 @@ struct HierarchySidebarFeature {
           )
         )
       )
-      // Tear down executing run scripts first: archive only suspends pane
-      // daemons (soft-hide keeps panes for restore), which would hang up a
-      // running script's pty instead of interrupting it — and a dev server
-      // holding a port must not outlive its hidden worktree.
-      await client.stopAllScripts(wid)
-      if let script {
-        await client.runWorktreeLifecycleScript(wid, pid, script, "Archive")
-        await send(.lifecyclePhaseChanged(worktreeID: wid, phase: .finalizing))
-      }
       do {
-        try await client.setWorktreeArchived(wid, true)
+        try await WorktreeArchiveLifecycle.run(
+          worktreeID: wid, projectID: pid, script: script, client: client,
+          scriptFinished: { await send(.lifecyclePhaseChanged(worktreeID: wid, phase: .finalizing)) })
       } catch {
         let detail = (error as? GitWorktreeError).map(humanReadable) ?? error.localizedDescription
         await send(.lifecycleFailed(message: "Archive failed: \(detail)"))
@@ -1768,15 +1761,6 @@ struct HierarchySidebarFeature {
     projectID: ProjectID,
     _ script: KeyPath<GitProjectSettings, ScriptDefinition?>
   ) -> String? {
-    guard
-      let command =
-        settingsWriter
-        .readSnapshotSync()
-        .projects[projectID]?
-        .git?[keyPath: script]?
-        .command
-    else { return nil }
-    let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
+    settingsWriter.readSnapshotSync().lifecycleScriptCommand(projectID: projectID, script)
   }
 }

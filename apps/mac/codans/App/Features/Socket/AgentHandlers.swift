@@ -11,8 +11,10 @@ import Foundation
 /// `AgentInstallationStore` (advisory "is this CLI on PATH" bit).
 @MainActor
 final class AgentHandlers {
-  private let settings: SettingsStore
-  private let hierarchy: HierarchyClient
+  let settings: SettingsStore
+  let hierarchy: HierarchyClient
+  /// Reads the skills `agent.listSkills` lists.
+  let skillClient: AgentSkillClient
   private let installation: AgentInstallationStore?
   /// The Agents View's per-pane runtime state. `nil` (tests, headless
   /// harness) makes `listStates` / `wait` unsupported.
@@ -35,6 +37,7 @@ final class AgentHandlers {
     handleRegistry: TargetHandleRegistry = TargetHandleRegistry(),
     focusedPane: @escaping @MainActor () -> PaneID? = { nil },
     paneTerminalState: @escaping @MainActor (PaneID) -> PaneTerminalState = { _ in .attached },
+    skillClient: AgentSkillClient = .liveValue,
     waitPollMillis: Int = 200
   ) {
     self.settings = settings
@@ -44,6 +47,7 @@ final class AgentHandlers {
     self.handleRegistry = handleRegistry
     self.focusedPane = focusedPane
     self.paneTerminalState = paneTerminalState
+    self.skillClient = skillClient
     self.waitPollMillis = waitPollMillis
   }
 

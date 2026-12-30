@@ -14,7 +14,7 @@ and pull requests as records of one delivery.
 | [glossary.md](glossary.md) | You name a domain concept. Use its terms and avoid the synonyms it rejects |
 | [domains/](domains/) | You change or debug one area. Each page owns the behavior contract of its topic |
 | [adrs/](adrs/) | You want the reason for a decision, or your change contradicts one |
-| [runbooks/](runbooks/) | You do an operation: crash reporting setup, the Homebrew cask, adding a tool mark. Also the development traps |
+| [runbooks/](runbooks/) | You do an operation: crash reporting setup, the Homebrew cask, adding a tool mark, and [iOS TestFlight](runbooks/ios-testflight.md). Also the development traps |
 | [lessons-learned/](lessons-learned/) | You see a failure that looks familiar. Each page is the root cause of one incident |
 | [agents/domain.md](agents/domain.md) | You are an agent skill that reads the glossary and the decision records |
 
@@ -39,6 +39,8 @@ and pull requests as records of one delivery.
 | [pane-shell-integration.md](domains/pane-shell-integration.md) | How a pane starts its shell and its session daemon |
 | [project-commands.md](domains/project-commands.md) | Run commands, command suggestions, and command icons |
 | [project-tags.md](domains/project-tags.md) | Project tags |
+| [ios-companion.md](domains/ios-companion.md) | Paired remote gateway, iOS client, transport, permissions and terminal interaction |
+| [relay.md](domains/relay.md) | Relay service credentials, routing, lifecycle, limits and deployment boundaries |
 | [remote-projects.md](domains/remote-projects.md) | Projects on a Host over SSH |
 | [settings.md](domains/settings.md) | The Settings window and `settings.json` |
 | [terminal-runtime.md](domains/terminal-runtime.md) | Terminal action routing and surface reclaim |
@@ -74,3 +76,7 @@ ones a reader also needs.
 - **English.** Use the terms of the glossary. Keep UI labels and identifiers
   as they are in the code.
 - **Reachable.** Link each new page from this file.
+
+## Compatibility links
+
+The prior [iOS design record](design-docs/ios-companion.md) is retained for its decision history and existing Relay source links. Current behavior belongs to the linked domain pages; phase statuses in that record are historical. The old TestFlight reference path is a link to its runbook. This avoids changing deployment-triggering Relay files solely to update documentation links.

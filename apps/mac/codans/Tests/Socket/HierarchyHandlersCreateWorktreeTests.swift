@@ -156,6 +156,58 @@ struct HierarchyHandlersCreateWorktreeTests {
   }
 
   @Test
+  func theCallersSwitchesOverrideTheFetchAndCopySettings() async throws {
+    let spy = CreatorSpy()
+    let fixture = Self.makeFixture(globalWorktreesDirectory: Self.tempDirectory().path, creator: spy)
+    let defaults = Settings().worktree
+    let params = try JSONValue.encoded(
+      HierarchyHandlers.CreateWorktreeParams(
+        projectID: fixture.projectID, name: "feat/x", path: nil, branch: "feat/x", reuseExisting: nil,
+        fetchOrigin: !defaults.fetchRemoteOnCreate, copyIgnored: !defaults.copyIgnoredOnCreate,
+        copyUntracked: !defaults.copyUntrackedOnCreate))
+
+    _ = await fixture.handlers.createWorktree(params)
+
+    let spec = try #require(spy.specs.first)
+    #expect(spec.fetchOrigin == !defaults.fetchRemoteOnCreate)
+    #expect(spec.copyIgnored == !defaults.copyIgnoredOnCreate)
+    #expect(spec.copyUntracked == !defaults.copyUntrackedOnCreate)
+  }
+
+  @Test
+  func worktreeOptionsListTheBranchesAndTheProjectsDefaults() async throws {
+    let fixture = Self.makeFixture(
+      branches: WorktreeBranches(
+        refs: ["main", "feature", "origin/main"], localBranches: ["feature", "main"], defaultRemoteRef: "origin/main"))
+    _ = try fixture.manager.createWorktree(
+      in: fixture.projectID, name: "feature", path: "/trees/feature", branch: "feature", reuseExisting: false)
+
+    let outcome = await fixture.handlers.worktreeOptions(
+      try JSONValue.encoded(IPC.DescribeRequest(id: fixture.projectID.raw)))
+    let options: IPC.WorktreeOptions = try Self.decodeUnary(outcome)
+
+    let defaults = Settings().worktree
+    #expect(options.baseRefs == ["main", "feature", "origin/main"])
+    #expect(options.localBranches == ["feature", "main"])
+    #expect(options.heldBranches == ["feature"])
+    #expect(options.defaultBaseRef == "origin/main")
+    #expect(options.fetchOrigin == defaults.fetchRemoteOnCreate)
+    #expect(options.copyIgnored == defaults.copyIgnoredOnCreate)
+    #expect(options.copyUntracked == defaults.copyUntrackedOnCreate)
+    #expect(options.supportsCopy)
+  }
+
+  @Test
+  func worktreeOptionsOfAFolderProjectHaveNoBranches() async throws {
+    let fixture = Self.makeFixture(gitRoot: nil, branches: WorktreeBranches(refs: ["main"]))
+    let outcome = await fixture.handlers.worktreeOptions(
+      try JSONValue.encoded(IPC.DescribeRequest(id: fixture.projectID.raw)))
+    let options: IPC.WorktreeOptions = try Self.decodeUnary(outcome)
+    #expect(options.baseRefs.isEmpty)
+    #expect(options.defaultBaseRef == nil)
+  }
+
+  @Test
   func missingPathOnAGitProjectIsMaterialisedThroughTheCreator() async throws {
     let spy = CreatorSpy()
     let base = Self.tempDirectory()
@@ -534,7 +586,8 @@ struct HierarchyHandlersCreateWorktreeTests {
     defaultBaseRef: String? = nil,
     removerWarning: String? = nil,
     agentProfiles: [AgentProfile] = [],
-    launcher: LauncherSpy? = nil
+    launcher: LauncherSpy? = nil,
+    branches: WorktreeBranches? = nil
   ) -> Fixture {
     let projectID = ProjectID()
     let project = Project(
@@ -569,7 +622,8 @@ struct HierarchyHandlersCreateWorktreeTests {
           return warning
         }
       },
-      agentLauncher: launcher.map { spy in { @MainActor @Sendable spec in spy.launch(spec) } }
+      agentLauncher: launcher.map { spy in { @MainActor @Sendable spec in spy.launch(spec) } },
+      worktreeBranches: branches.map { branches in { @MainActor @Sendable _ in branches } }
     )
     return Fixture(handlers: handlers, projectID: projectID, manager: manager, removedBox: removed)
   }

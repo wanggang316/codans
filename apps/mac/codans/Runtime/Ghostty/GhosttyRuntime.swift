@@ -95,11 +95,22 @@ final class GhosttyRuntime {
   /// process; init/deinit set and clear this.
   nonisolated(unsafe) static weak var shared: GhosttyRuntime?
 
+  /// Set while a remote key runs through one of libghostty's bindings;
+  /// see `RemoteKeyGuard`. Checked only by callbacks that arrive on the
+  /// main thread, where libghostty performs a key's binding.
+  var remoteKeyGuard: RemoteKeyGuard?
+
   /// Registered pane surfaces by PaneID. Referenced by engine code that
   /// needs to look up a surface from a Pane (e.g. lazy surface creation on
   /// tab activation). Surface-scoped callbacks do NOT use this table on the
   /// hot path — they cast the per-surface userdata directly to `PaneSurface`.
   private var surfacesByPaneID: [PaneID: PaneSurface] = [:]
+
+  /// Changes whenever a surface registers, unregisters or first goes live.
+  /// The registry itself is not observable; reading this inside an
+  /// observation scope is how a projection of per-pane liveness (the
+  /// events summary's `isLive`) learns to recompute.
+  let surfaceRevision = SurfaceRevision()
 
   init() throws {
     _ = GhosttyBootstrap.initialize
@@ -263,6 +274,7 @@ final class GhosttyRuntime {
 
   func register(pane: PaneSurface) {
     surfacesByPaneID[pane.paneID] = pane
+    surfaceRevision.bump()
     // A surface registered mid-session inherits the most recently applied scheme so
     // the palette matches the app's current appearance from its first frame.
     if let lastColorScheme {
@@ -271,7 +283,9 @@ final class GhosttyRuntime {
   }
 
   func unregister(paneID: PaneID) {
-    surfacesByPaneID.removeValue(forKey: paneID)
+    if surfacesByPaneID.removeValue(forKey: paneID) != nil {
+      surfaceRevision.bump()
+    }
   }
 
   func surface(for paneID: PaneID) -> PaneSurface? {
@@ -369,6 +383,40 @@ final class GhosttyRuntime {
       "backgroundColor resolved RGB=\(color.r),\(color.g),\(color.b) (config handle=\(String(describing: config)))"
     )
     return NSColor(ghostty: color)
+  }
+
+  /// The colours terminals are drawn with now: `background`, `foreground`
+  /// and the 16 ANSI `palette` entries, as libghostty resolved them from
+  /// the theme, the user's overrides and the active light/dark scheme.
+  /// Nil before the first config load. `cursor` is always nil: the config
+  /// C API cannot read `cursor-color`, which may also name a cell colour
+  /// rather than a fixed one.
+  ///
+  /// Colours a program sets at runtime (OSC 4 / 10 / 11) are a surface's
+  /// own and are not reflected here.
+  func resolvedThemeColors() -> GhosttyThemePreview? {
+    guard let config else { return nil }
+    func rgb(_ color: ghostty_config_color_s) -> GhosttyThemePreview.RGB {
+      GhosttyThemePreview.RGB(r: Double(color.r) / 255, g: Double(color.g) / 255, b: Double(color.b) / 255)
+    }
+    func color(_ key: String) -> GhosttyThemePreview.RGB? {
+      var value = ghostty_config_color_s()
+      guard ghostty_config_get(config, &value, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
+      return rgb(value)
+    }
+    var palette = ghostty_config_palette_s()
+    let paletteKey = "palette"
+    guard let background = color("background"), let foreground = color("foreground"),
+      ghostty_config_get(config, &palette, paletteKey, UInt(paletteKey.lengthOfBytes(using: .utf8)))
+    else { return nil }
+    // The C struct holds all 256 entries; only the ANSI 16 differ between
+    // themes in practice, and a mirror's emulator derives the rest.
+    let ansi = withUnsafeBytes(of: palette.colors) { raw in
+      Array(raw.bindMemory(to: ghostty_config_color_s.self).prefix(16))
+    }
+    return GhosttyThemePreview(
+      background: background, foreground: foreground, cursor: nil,
+      palette: Dictionary(uniqueKeysWithValues: ansi.enumerated().map { ($0.offset, rgb($0.element)) }))
   }
 
   /// User's intended `background-opacity`, clamped to `[0, 1]`. Returns `1`
@@ -516,6 +564,9 @@ final class GhosttyRuntime {
       let consumed = decoded.consumed
       if Thread.isMainThread {
         return MainActor.assumeIsolated {
+          if GhosttyRuntime.shared?.remoteKeyGuard?.shouldSuppress(action.tag, surfacePaneID: nil) == true {
+            return true
+          }
           _ = GhosttyRuntime.shared?.applyAppAction(decoded)
           return consumed
         }
@@ -533,6 +584,9 @@ final class GhosttyRuntime {
       let consumed = decoded.consumed
       if Thread.isMainThread {
         return MainActor.assumeIsolated {
+          if GhosttyRuntime.shared?.remoteKeyGuard?.shouldSuppress(action.tag, surfacePaneID: paneID) == true {
+            return true
+          }
           _ = GhosttyRuntime.shared?.applySurfaceAction(decoded, paneID: paneID)
           return consumed
         }
@@ -620,6 +674,7 @@ final class GhosttyRuntime {
       let paneID = paneID(fromRawUserdata: userdata)
       let stateBits = state.map { UInt(bitPattern: $0) }
       let complete: @MainActor () -> Bool = {
+        if GhosttyRuntime.shared?.remoteKeyGuard?.shouldRefuseClipboardRead(for: paneID) == true { return false }
         guard let pane = GhosttyRuntime.shared?.surface(for: paneID) else { return false }
         guard let pb = pasteboard(for: location),
           let text = pb.string(forType: .string)
@@ -903,4 +958,19 @@ extension NSColor {
       alpha: 1
     )
   }
+}
+
+/// Observable change counter for `GhosttyRuntime`'s surface registry.
+@MainActor
+@Observable
+final class SurfaceRevision {
+  private(set) var value: UInt64 = 0
+
+  func bump() {
+    value &+= 1
+  }
+
+  // Explicit so the class does not get a synthesized isolated deinit,
+  // which has aborted in the executor hop on teardown.
+  deinit {}
 }

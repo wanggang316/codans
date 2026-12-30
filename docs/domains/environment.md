@@ -62,6 +62,10 @@ Rules:
 - **App.** An app started from a Pane of the other build inherits its host's socket. That value is not an override, so the app ignores it and binds its own.
 - **CLI.** The name of the CLI is its channel. `codans` in a development Pane refuses, so a command in a dev Pane cannot reach the release app by accident. `codans-dev` in a release Pane is the normal developer case, so it falls back to the dev socket. A custom socket path works in both channels.
 
+## Remote access overrides
+
+`CODANS_REMOTE_DISABLED=1` forces the gateway and Bonjour advertisement off regardless of Settings; use it for isolated tests. `CODANS_RELAY_URL` overrides the WebSocket base URL (ws or wss; defaults to `wss://relay.codans.dev`); use a local relay for end-to-end tests. Both names are registered in `CodansEnvironment.Key`. See [Remote access and iOS companion](ios-companion.md) and [Relay](relay.md).
+
 ## Pane environment
 
 `PaneEnvironment` is the only builder of a Pane environment. Every surface uses it. Each layer writes over the one before it:

@@ -1,0 +1,116 @@
+name: ios-testflight
+
+# Builds the iOS companion app (apps/ios) from main and uploads it to
+# TestFlight. Manual only: a push or a pull request never starts it.
+# docs/references/ios-testflight.md describes the secrets, the build number
+# rule and the local procedure.
+#
+# The secrets live in the `testflight` environment, not in the repository, and
+# that environment accepts only the main branch. A workflow run from another
+# branch or from a fork cannot read them.
+#   ASC_KEY_ID                   - App Store Connect API key ID (the CI key)
+#   ASC_ISSUER_ID                - App Store Connect issuer ID
+#   ASC_KEY_P8_BASE64            - the key's .p8 file, base64
+#   IOS_DIST_CERT_P12_BASE64     - Apple Distribution certificate with its
+#                                  private key (.p12), base64
+#   IOS_DIST_CERT_PASSWORD       - password of that .p12
+#   IOS_APPSTORE_PROFILE_BASE64  - App Store provisioning profile of
+#                                  com.gumpw.codans.mobile, base64
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload the build to TestFlight (clear it to stop after the signed export)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Two runs at once would take the same build number. A running upload is
+# never cancelled.
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    # The app is built with Xcode 27 (iOS 27 SDK), which only this image has.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: testflight
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_HIDE_CHANGELOG: "1"
+      FASTLANE_OPT_OUT_USAGE: "1"
+
+    steps:
+      - name: Check ref
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main, not $GITHUB_REF."
+            exit 1
+          fi
+
+      # The version the local builds use. Export DEVELOPER_DIR for every
+      # later step: apps/ios/Makefile falls back to /Applications/Xcode.app.
+      - name: Pin Xcode 27.1
+        run: |
+          XCODE_DEV=/Applications/Xcode_27.1.app/Contents/Developer
+          [ -d "$XCODE_DEV" ] || { echo "::error::$XCODE_DEV missing on this runner image"; exit 1; }
+          sudo xcode-select -s "$XCODE_DEV"
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      # The app bundles the terminal fonts from the ghostty submodule.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+          experimental: true
+
+      - name: Cache Tuist SPM checkouts
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/Tuist/.build
+          key: tuist-spm-ios-${{ runner.os }}-${{ hashFiles('apps/mac/Tuist/Package.swift', 'apps/mac/Tuist/Package.resolved') }}
+
+      - name: Cache gems
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/vendor/bundle
+          key: gems-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/ios/Gemfile.lock') }}
+
+      # The image's own Ruby; fastlane comes from the lockfile.
+      - name: Install fastlane
+        working-directory: apps/ios
+        run: |
+          bundle config set --local path vendor/bundle
+          bundle install --jobs 4
+
+      - name: Build number rule tests
+        working-directory: apps/ios
+        run: bundle exec ruby fastlane/test/build_number_test.rb
+
+      - name: Generate Xcode project
+        run: make ios-generate
+
+      - name: Archive, sign and upload
+        working-directory: apps/ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_APPSTORE_PROFILE_BASE64: ${{ secrets.IOS_APPSTORE_PROFILE_BASE64 }}
+          UPLOAD: ${{ inputs.upload }}
+        run: bundle exec fastlane ios testflight upload:"$UPLOAD"

@@ -61,6 +61,6 @@ brew install --cask /tmp/codans.rb   # optional: test the install
 - **`brew install` fails with `Cask 'codans' is unavailable`.** The tap is missing. Use `brew install --cask wanggang316/tap/codans`, or `brew tap wanggang316/tap` and then `brew install --cask codans`.
 - **Workflow says "cask already at v… in tap — nothing to push".** The rendered cask is the same as the tap copy, usually because the job ran again after a successful push. No action.
 - **Workflow says the tap already has a newer version.** The job does not move the cask to an older version. No action, unless the newer version is wrong.
-- **`sha256 mismatch`.** The DMG on the release does not match its `.sha256` file: the asset is corrupt or was replaced. Delete the release, then re-run all jobs of the `release-merge.yml` run.
+- **`sha256 mismatch`.** The DMG on the release does not match its `.sha256` file: the asset is corrupt or was replaced. Compare the downloaded asset with the published checksum and the build artifact. Do not delete or replace a live release or appcast to force a retry. If the published pair is inconsistent, coordinate a new valid release or a reviewed recovery with the release owner; verify both the download and update feed before changing the tap.
 - **Tap push fails with 403.** `HOMEBREW_TAP_TOKEN` expired or has no write access to the tap contents. Create a new PAT and set the secret again (step 3).
 - **Push rejected three times.** Other runs pushed to the tap at the same time. Run the job again.

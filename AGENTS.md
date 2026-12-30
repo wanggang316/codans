@@ -29,7 +29,7 @@ On Xcode 26.4+ (27 included), zig 0.15.2 cannot link against the stock macOS SDK
 
 ## Architecture Overview
 
-codans is a native macOS app that orchestrates terminals into a four-level hierarchy (Project → Worktree → Tab → Pane) for CLI-agent power users. It ships three co-versioned artifacts — the Mac app, the `codans` CLI, and a published Agent Skill — out of a Tuist-managed monorepo. The runtime is Swift 6 with hybrid TCA + `@Observable`, libghostty embedded via submodule, and JSON-RPC over a Unix socket between app and CLI.
+codans is a native macOS app that orchestrates terminals into a four-level hierarchy (Project → Worktree → Tab → Pane) for CLI-agent power users. It ships three co-versioned artifacts — the Mac app, the `codans` CLI, and a published Agent Skill — out of a Tuist-managed monorepo. The runtime is Swift 6 with hybrid TCA + `@Observable`, libghostty embedded via submodule, and JSON-RPC over a Unix socket between app and CLI. The iOS companion uses the same protocol through a paired, default-off remote gateway (LAN or end-to-end encrypted relay).
 
 See [Architecture](docs/architecture.md) for domains, layers, and dependency rules.
 
@@ -42,16 +42,19 @@ codans/
 │   ├── codans-cli/             # `codans` CLI binary (RPC client to the running app)
 │   ├── CodansKit/              # CLI-side library shared by codans-cli + tests
 │   ├── CodansCore/          # Pure domain models (Project / Worktree / Tab / Pane / Tag)
-│   ├── CodansIPC/           # JSON-RPC wire protocol shared by app + CLI
+│   ├── CodansIPC/           # JSON-RPC wire protocol shared by app + CLI + iOS app
+│   ├── CodansRemote/        # Paired remote transport shared by Mac gateway and iOS app
 │   ├── ThirdParty/ghostty/     # libghostty submodule (built into GhosttyKit.xcframework)
 │   ├── Project.swift           # Tuist project definition
 │   └── Makefile                # Mac-platform build targets
+├── apps/ios/                   # iOS companion app (CodansMobile), separate Tuist project
+├── apps/relay/                 # Go relay service, opaque encrypted transport
 ├── apps/website/               # Product website (Astro)
 ├── docs/                       # Current knowledge (product, architecture, domains, ADRs, runbooks)
 ├── skills/                     # Published Agent Skill content (text-only, no engineering coupling)
 ├── scripts/                    # Repo-wide scripts
 ├── mise.toml                   # Pinned tool versions (tuist / zig / swiftlint / xcbeautify)
-├── Makefile                    # Top-level delegator → apps/mac/Makefile
+├── Makefile                    # Top-level delegator → apps/mac/Makefile, apps/ios/Makefile
 └── .github/workflows/          # CI workflows
 ```
 
@@ -91,7 +94,7 @@ Designs and execution plans live in tickets and pull requests, not in `docs/`. W
 
 ## Build & Test Commands
 
-See [Quick Start](#quick-start). Top-level Makefile delegates every `mac-*` target to `apps/mac/Makefile`. Run `make help` for the full list.
+See [Quick Start](#quick-start). Top-level Makefile delegates platform targets to `apps/mac/Makefile` and `apps/ios/Makefile`. Run `make help` for the full list.
 
 ## Code Style & Conventions
 

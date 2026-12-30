@@ -23,7 +23,7 @@ Codans puts terminals in a hierarchy of four levels:
 | Tab | A group of Panes in a Worktree. One Tab is visible at a time. |
 | Pane | One terminal session. The Panes of a Tab make a split layout. |
 
-Codans ships three artifacts with one version:
+The Mac distribution ships three artifacts with one version:
 
 - **The app**: the window, the terminal runtime, and all state.
 - **The `codans` CLI**: a client of the running app. The app adds it to the `PATH` of each local Pane.
@@ -65,6 +65,10 @@ Codans identifies these agents: Claude Code, Codex, Pi, OpenCode, Gemini CLI, Cu
 - **Diff viewer**: a read-only window that shows the uncommitted changes and the outgoing changes of a Worktree, in unified or split layout. See [git diff viewer](domains/git-diff-viewer.md).
 - **External tools**: open a Worktree in an editor, a terminal, or a git client that is installed, from the Worktree header, the command palette, or `codans open`. The default editor is a setting, global and for each Project. See [editor integration](domains/editor-integration.md).
 
+### Mobile companion
+
+- **Remote Access**: the iOS companion pairs with a running Mac and can read the hierarchy and live agent/terminal state, launch agents and interact with panes according to its permission. Local network access and optional encrypted relay access share the same Mac runtime. The phone does not execute agents, shells or git. See [Remote access and iOS companion](domains/ios-companion.md).
+
 ### Control surfaces
 
 - **Command palette**: a search field that finds the actions of the app, the Worktrees, the Agent Profiles, the workflows, and the commands. See [command palette](domains/command-palette.md).
@@ -74,7 +78,7 @@ Codans identifies these agents: Claude Code, Codex, Pi, OpenCode, Gemini CLI, Cu
 
 ## Platform and distribution
 
-- macOS 14 or later, on Apple Silicon.
+- macOS 14 or later, on Apple Silicon. The companion targets iOS 26 or later; its distribution setup is described in the [TestFlight runbook](runbooks/ios-testflight.md).
 - Free and open source, with the MIT License.
 - Installation is through a Homebrew cask or a disk image from the GitHub releases. The cask also links the `codans` CLI.
 - The app updates itself. See [updates and release](domains/updates-and-release.md).

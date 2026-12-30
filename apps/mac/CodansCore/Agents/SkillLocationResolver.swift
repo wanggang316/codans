@@ -128,7 +128,7 @@ public nonisolated enum SkillLocationResolver {
   /// when the launch flags turn skills off (`loadsSkills`).
   public static func userDirectories(
     for profile: AgentProfile,
-    userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+    userHome: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
     stateDirectory: URL = AppDirectories.stateDirectory()
   ) -> [SkillDirectory] {
     userDirectories(for: SkillLaunch(profile: profile), userHome: userHome, stateDirectory: stateDirectory)
@@ -138,7 +138,7 @@ public nonisolated enum SkillLocationResolver {
   /// arguments are known as words, such as an agent that runs now.
   public static func userDirectories(
     for launch: SkillLaunch,
-    userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+    userHome: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
     stateDirectory: URL = AppDirectories.stateDirectory()
   ) -> [SkillDirectory] {
     let profile = launch.profile
@@ -172,7 +172,7 @@ public nonisolated enum SkillLocationResolver {
     for profile: AgentProfile,
     projectStart: URL?,
     projectStartExists: Bool = true,
-    userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+    userHome: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
     stateDirectory: URL = AppDirectories.stateDirectory(),
     managedSettings: URL? = nil,
     fileSystem: any SkillFileSystem = LocalSkillFileSystem(),
@@ -190,7 +190,7 @@ public nonisolated enum SkillLocationResolver {
     for launch: SkillLaunch,
     projectStart: URL?,
     projectStartExists: Bool = true,
-    userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+    userHome: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
     stateDirectory: URL = AppDirectories.stateDirectory(),
     managedSettings: URL? = nil,
     fileSystem: any SkillFileSystem = LocalSkillFileSystem(),
