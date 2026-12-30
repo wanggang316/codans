@@ -1,4 +1,6 @@
-# Design Doc: iOS Companion (Codans Mobile)
+# Historical design record: iOS Companion (Codans Mobile)
+
+> Retained for historical decisions D1–D81 and source-link compatibility. This design record contains older phase-specific statements; the current behavior is owned by [Remote access and iOS companion](../domains/ios-companion.md) and [Relay](../domains/relay.md). Release setup lives in the [TestFlight runbook](../runbooks/ios-testflight.md). Do not treat the historical phase statuses below as current availability.
 
 **Status:** Draft — approved for implementation. M0 (multiplatform shared layer), M1 (Mac LAN gateway) and M2 (iOS MVP) are built. Phase 2 — the live terminal (M3), a rebuilt connection layer, the terminal keyboard, and the new information architecture and visual system — is being implemented (see [Phase 2](#phase-2-live-terminal-robust-connection-real-design), D29–D54). Phase 3 — internet access through a relay (D55–D60) — is being implemented; push notifications are design-only.
 **Author:** Gump (with Claude)
@@ -163,7 +165,7 @@ Pairing is initiated on the Mac and completed on the phone:
 ### Discovery
 
 - Bonjour service type `_codans._tcp`, advertised by the `NWListener` itself; the port is picked by the system.
-- TXT record: `channel=<BuildChannel.slug>` (`codans` or `codans-dev`) and `v=<protocol major>`. The phone only lists services whose channel matches the paired payload, so a Debug build on the same Mac never answers a phone paired with the Release build — the name is the channel, as everywhere else in codans (see [Environment](environment.md)).
+- TXT record: `channel=<BuildChannel.slug>` (`codans` or `codans-dev`) and `v=<protocol major>`. The phone only lists services whose channel matches the paired payload, so a Debug build on the same Mac never answers a phone paired with the Release build — the name is the channel, as everywhere else in codans (see [Environment](../domains/environment.md)).
 - The service name includes the channel for Debug builds so the two are distinguishable in any Bonjour browser.
 - iOS declares `NSBonjourServices = ["_codans._tcp"]` and `NSLocalNetworkUsageDescription`; the local-network privacy prompt is expected on first browse and the Connection feature explains a denial instead of spinning.
 

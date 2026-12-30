@@ -193,3 +193,13 @@ bash .claude/skills/self-verify/tests/smoke_test.sh      # real Debug build, end
 ```
 
 Edit the relevant rule in place when a run teaches something durable; do not append a dated field note.
+
+## Workflow End-to-End Run
+
+`workflow/harness.sh <Debug Codans.app> all` runs the built-in workflows (review-loop, handoff, advisor) on an
+Debug instance with a stand-in `claude` participant. This older harness does not yet use the
+self-verify helper's private cache/runtime paths or unique socket; do not run it on a normal
+development Mac or against any running Codans instance. Before running it, isolate its config,
+cache/runtime, socket and fixture directory; disable remote access and confirm no other instance
+uses the test resources. The fixture script lives under `fixtures/restore-repo.sh`. A shell syntax
+check alone is not end-to-end evidence.
