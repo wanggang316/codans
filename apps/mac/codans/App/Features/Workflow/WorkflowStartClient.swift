@@ -31,7 +31,7 @@ nonisolated struct WorkflowStartClient: Sendable {
   var admit: @MainActor @Sendable (WorkflowAdmission.Request) throws -> WorkflowAdmission.Admitted
   var start: @MainActor @Sendable (WorkflowRunConfiguration, WorkflowCatalogEntry) async throws -> UUID
   /// Records the user's agreement to run a repository file's shell steps.
-  /// Only the panel calls this; the CLI can never grant trust (D8).
+  /// Only the app can grant trust (ADR 0016).
   var trust: @MainActor @Sendable (_ path: String, _ sha256: String) -> Void
   /// Asks Settings → Workflows to open its New Workflow sheet the next time
   /// it is on screen — the toolbar menu's "New Workflow…".
@@ -74,6 +74,11 @@ extension WorkflowStartClient {
         try await engine.start(configuration: configuration, entry: entry).runID
       },
       trust: { path, sha256 in
+        // Don't replace an existing grant if the file changed on the card.
+        // Admission still checks the selected file against the same preview.
+        guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          WorkflowDiscovery.sha256(of: bytes) == sha256
+        else { return }
         settings.mutateWorkflows { $0.trust(path: path, sha256: sha256, at: Date()) }
       },
       requestNewWorkflow: { [weak workflowCatalog] in workflowCatalog?.requestNewWorkflow() }

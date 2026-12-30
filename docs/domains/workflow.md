@@ -72,6 +72,8 @@ Every start goes through one `WorkflowAdmission`, for the CLI and for the GUI st
 
 The start panel (`WorkflowStartOverlayView`) collects role choices, inputs, and skips, then calls the same admission. It holds only the draft, never run state. A step can be skipped at start only if every step that needs its delivery is skipped too.
 
+Run checks the scope, path, and SHA-256 of the selected file against the start panel's preview before asking for trust. If a different valid definition wins, the panel shows the new version, keeps compatible choices, and waits for another Run. Trust and Run checks the reviewed bytes again. The engine uses the definition that passed admission. The CLI resolves the current definition by ID at each invocation.
+
 **Self-initiated run.** If the caller pane is the `current` role and the first step sends that role a `message`, the response returns the rendered instruction and completion command, and the engine does not type them into the caller pane. An agent can hand itself off in two commands: `codans workflow run handoff`, then the returned `deliver` command.
 
 ## Run state

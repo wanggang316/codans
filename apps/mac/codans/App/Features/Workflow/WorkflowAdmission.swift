@@ -22,6 +22,17 @@ struct WorkflowAdmission {
     var roles: [String: String] = [:]
     var inputs: [String: String] = [:]
     var skip: [String] = []
+    /// Only the start panel has a preview. The CLI resolves the current file by ID.
+    var preview: Preview?
+  }
+
+  struct Preview {
+    let entry: WorkflowCatalogEntry
+    let worktreePath: String
+  }
+
+  struct PreviewChanged: Error {
+    let entry: WorkflowCatalogEntry
   }
 
   /// What admission reads from the app, as closures.
@@ -71,6 +82,21 @@ struct WorkflowAdmission {
     }
     if source.isRemote {
       throw IPCError.unsupported(reason: "workflows write .codans/workflow-runs/ under the worktree, which is remote")
+    }
+    if let preview = request.preview {
+      // A focused pane can move to another worktree while the panel is open.
+      guard source.worktreeID == request.worktreeID, source.path == preview.worktreePath else {
+        throw IPCError.domain(
+          code: "SOURCE_REQUIRED", message: "The source worktree changed. Reopen Run Workflow.", hint: nil)
+      }
+      let shown = preview.entry
+      // Discovery can fall back to a display name when an ID disappears.
+      guard shown.id == entry.id else {
+        throw IPCError.domain(
+          code: "WORKFLOW_NOT_FOUND", message: "Workflow \(shown.id) is no longer available.", hint: nil)
+      }
+      guard shown.scope == entry.scope, shown.path == entry.path, shown.sha256 == entry.sha256
+      else { throw PreviewChanged(entry: entry) }
     }
     try checkTrust(entry)
     let inputs = try typedInputs(request.inputs, definition: definition)
