@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -58,6 +59,8 @@ type Store struct {
 
 	mu   sync.Mutex
 	macs map[string]*macRecord
+	// dirty means a previous save may not have persisted the in-memory state.
+	dirty bool
 }
 
 // OpenStore loads (or creates) the store in dir.
@@ -117,6 +120,11 @@ func (s *Store) SetTokenHashes(macID string, hashes []string) error {
 	rec, ok := s.macs[macID]
 	if !ok {
 		return fmt.Errorf("mac not registered")
+	}
+	// Reconnects often resend the same list. Avoid rewriting the whole store
+	// while holding the mutex, but never skip an initial publication or retry.
+	if rec.TokensSet && !s.dirty && slices.Equal(rec.TokenHashes, hashes) {
+		return nil
 	}
 	rec.TokenHashes = append([]string{}, hashes...)
 	rec.TokensSet = true
@@ -184,6 +192,7 @@ func (s *Store) TokenAllowed(macID, token string) bool {
 
 // saveLocked writes the store atomically: temp file, fsync, rename.
 func (s *Store) saveLocked() error {
+	s.dirty = true
 	data, err := json.MarshalIndent(storeFile{Version: 1, Macs: s.macs}, "", "  ")
 	if err != nil {
 		return err
@@ -204,5 +213,9 @@ func (s *Store) saveLocked() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.path)
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return err
+	}
+	s.dirty = false
+	return nil
 }

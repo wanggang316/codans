@@ -31,11 +31,16 @@ curl http://127.0.0.1:3050/healthz   # ok
 Flags fall back to `CODANS_RELAY_LISTEN` and `CODANS_RELAY_DATA`. The relay
 speaks plain HTTP/ws; in production Caddy terminates TLS in front of it.
 State (registrations and token-hash lists) lives in `<data>/relay.json`.
+Identical token-list publications skip the disk write when the registry is
+already persisted. Initial publications and retries after persistence errors
+still write the store; token revocations take effect in memory immediately.
 
 ## Test
 
 ```bash
 make test          # go vet + go test -race ./...
+# Reconnect token-publication microbenchmark (synthetic registry):
+go test -run '^$' -bench BenchmarkSetUnchangedTokenHashes ./internal/relay
 ```
 
 ## Deploy
